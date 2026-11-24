@@ -19,30 +19,30 @@ the gap list turned into phases, in dependency order.
 - `corridor_or_goal` precedence: live detour > built road corridor >
   goal. Footpaths have no branch.
 
-## Phase 0 — Candidate retention
+## Phase 0 — Candidate retention ✅ landed
 
-- Extend `record_footpath` to also store the route polyline:
-  `route_polylines: BTreeMap<[u32;4], Vec<(f32,f32)>>` keyed like
-  `route_segments`, same eviction path as `remove_footpath`, bounded
-  (e.g. 4096 entries, reuse `order` LRU).
-- Demand model: keep segment refcounts as the demand proxy — each
-  candidate corridor's demand = sum of refcounts on its covered segment
-  cells. No new per-tick collection cost.
-- Cost: near zero — one extra store per successful route lookup.
+- `FerryRouteCache.route_polylines` stores the full proven polyline per
+  route key (bounded 4096), cleaned alongside the route in `remove()` —
+  expiry, capacity eviction and `forget_cached_footpaths` all covered.
+- Demand model: candidate-count stamps per corridor cell (matches the
+  lab), no new per-tick collection cost.
 
-## Phase 1 — Dawn cover solve
+## Phase 1 — Dawn cover solve ✅ landed (evidence-only)
 
-- New `solve_footpath_cover()` called from `publish_traffic`:
-  rasterize candidate corridors on a 16u grid, demand = refcount
-  totals per cell, lazy greedy over candidates, min-gain floor, drop
-  pass — direct port of `labs/path-cover-lab/engine.mjs`.
-- Determinism: candidates iterate in `BTreeMap` key order; the heap is
-  order-stable on equal gains (tiebreak by key).
-- Parameters (lab-tuned starting points): join radius 24u, θ = 0.9,
-  minGain = 0.2% of demand mass, dedupe Jaccard ≥ 0.6 on coarse
-  endpoints.
-- Restructure the cap: selected corridors + bounded evidence pool
-  replaces the flat 1024-segment `LIMIT`.
+- `FerryRouteCache::solve_trail_cover` runs at the end of
+  `publish_traffic`: corridor rasterization on a 16u grid, dedupe
+  (coarse endpoints + Jaccard ≥ 0.6), lazy greedy via max-heap of stale
+  upper bounds, min-gain floor, redundancy drop pass. Port of
+  `labs/path-cover-lab/engine.mjs` with identical semantics.
+- Deterministic: `BTreeMap` key order + `Reverse` index tiebreaks on
+  equal gains; `trails` is soft state inside `ferry_routes`
+  (`#[serde(skip)]` — re-derives post-load, no migration).
+- Constants: `TRAIL_CELL` 16, `TRAIL_RADIUS` 24, `TRAIL_THETA` 0.9,
+  `TRAIL_MIN_GAIN` 0.002, `TRAIL_DEDUPE` 0.6.
+- Selected corridors land in `FerryRouteCache.trails`, exposed via
+  `World::trail_paths` — nothing steers by them yet.
+- Still open from the original design: restructuring the 1024-segment
+  `LIMIT` once trails are consumed.
 
 ## Phase 2 — Trail storage and consumption
 

@@ -157,6 +157,13 @@ struct FerryRouteCache {
     reachable_regions: BTreeMap<[i32; 4], [u32; 4]>,
     footpaths: BTreeMap<[i32; 4], ([f32; 4], usize)>,
     route_segments: BTreeMap<[u32; 4], Vec<[i32; 4]>>,
+    /// Full proven-route polylines per route key — the candidate pool
+    /// the dawn cover solve selects the trail network from. Removed
+    /// with the route entry it belongs to.
+    route_polylines: BTreeMap<[u32; 4], Vec<(f32, f32)>>,
+    /// Minimal corridor set chosen by the last dawn cover solve.
+    /// Evidence layer only — nothing steers by these yet.
+    trails: Vec<Vec<(f32, f32)>>,
     order: std::collections::BTreeSet<(u64, [u32; 4])>,
 }
 
@@ -201,6 +208,12 @@ impl FerryRouteCache {
         }
         if !segments.is_empty() {
             self.route_segments.insert(route, segments);
+            // Keep the proven polyline itself for the dawn cover solve;
+            // bounded so the pool cannot grow without limit.
+            const POLYLINE_LIMIT: usize = 4096;
+            if self.route_polylines.len() < POLYLINE_LIMIT {
+                self.route_polylines.insert(route, path.to_vec());
+            }
         }
     }
 
@@ -225,6 +238,7 @@ impl FerryRouteCache {
         let Some((_, last_used)) = self.entries.remove(&key) else { return };
         self.order.remove(&(last_used, key));
         self.remove_footpath(key);
+        self.route_polylines.remove(&key);
         let region = Self::region(key);
         if self.reachable_regions.get(&region) == Some(&key) {
             self.reachable_regions.remove(&region);
@@ -261,6 +275,222 @@ impl FerryRouteCache {
         }
         self.entries.insert(key, (reachable, tick));
         self.order.insert((tick, key));
+    }
+
+    /// Trail cover solve constants — the values the path-cover lab
+    /// converged on over the 10k-agent, 20-day trace.
+    const TRAIL_CELL: f32 = 16.0;
+    const TRAIL_RADIUS: f32 = 24.0;
+    const TRAIL_THETA: f32 = 0.9;
+    const TRAIL_MIN_GAIN: f32 = 0.002;
+    const TRAIL_DEDUPE: f32 = 0.6;
+
+    /// Grid cells whose centre is within `radius` of the polyline:
+    /// stamps every ~half-cell along each leg, expanding k cells in
+    /// each direction. Sorted, deduplicated — same rasterization the
+    /// lab used for corridor coverage.
+    fn corridor_cells(
+        pts: &[(f32, f32)],
+        cols: usize,
+        rows: usize,
+        radius: f32,
+    ) -> Vec<u32> {
+        let cell = Self::TRAIL_CELL;
+        let k = (radius / cell).ceil().max(0.0) as i32;
+        let mut set = std::collections::BTreeSet::new();
+        for s in 0..pts.len().saturating_sub(1) {
+            let (ax, ay) = pts[s];
+            let (bx, by) = pts[s + 1];
+            let steps = (dist(ax, ay, bx, by) / (cell * 0.5)).ceil().max(1.0) as usize;
+            for t in 0..=steps {
+                let x = ax + (bx - ax) * t as f32 / steps as f32;
+                let y = ay + (by - ay) * t as f32 / steps as f32;
+                let cx = (x / cell).floor() as i32;
+                let cy = (y / cell).floor() as i32;
+                for dy in -k..=k {
+                    for dx in -k..=k {
+                        let (nx, ny) = (cx + dx, cy + dy);
+                        if nx >= 0 && ny >= 0 && (nx as usize) < cols && (ny as usize) < rows {
+                            set.insert(ny as u32 * cols as u32 + nx as u32);
+                        }
+                    }
+                }
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    /// Minimum-cover solve over the proven-route pool: fewest stored
+    /// corridors serving >= TRAIL_THETA of walked demand, where a
+    /// traveller is served anywhere within TRAIL_RADIUS of a selected
+    /// corridor — mid-path join/leave is the coverage rule. Demand is
+    /// candidate count per cell, so busy corridors outrank one-offs.
+    /// Candidates sharing coarse endpoints and >= TRAIL_DEDUPE centreline
+    /// cells merge first; a lazy-greedy heap then picks in gain order
+    /// (stale entries are valid upper bounds — gains only shrink), a
+    /// floor rejects tail picks, and a drop pass removes selections made
+    /// redundant by later ones. Result lands in `trails` — evidence
+    /// only, nothing steers by it yet. Fully deterministic: candidates
+    /// iterate in key order and heap ties break by index.
+    fn solve_trail_cover(&mut self, cols: usize, rows: usize) {
+        struct Cand {
+            pts: Vec<(f32, f32)>,
+            len: f32,
+            sig: std::collections::BTreeSet<u32>,
+            cells: Vec<u32>,
+        }
+        let cell = Self::TRAIL_CELL;
+        let size = cols * rows;
+        let mut cands: Vec<Cand> = self
+            .route_polylines
+            .values()
+            .filter(|p| p.len() >= 2)
+            .map(|p| Cand {
+                pts: p.clone(),
+                len: p
+                    .windows(2)
+                    .map(|w| dist(w[0].0, w[0].1, w[1].0, w[1].1))
+                    .sum(),
+                sig: Self::corridor_cells(p, cols, rows, 0.0).into_iter().collect(),
+                cells: Self::corridor_cells(p, cols, rows, Self::TRAIL_RADIUS),
+            })
+            .collect();
+
+        // Demand: every candidate's corridor stamps one unit per cell —
+        // ~one cell of walked distance each, so mass ≈ walked cell-visits.
+        let mut demand = vec![0f32; size];
+        let mut mass = 0.0f64;
+        for c in &cands {
+            for &i in &c.cells {
+                demand[i as usize] += 1.0;
+                mass += 1.0;
+            }
+        }
+        if mass <= 0.0 {
+            self.trails.clear();
+            return;
+        }
+
+        // Dedupe: same coarse (3x cell) endpoints + centreline Jaccard.
+        let qc = cell * 3.0;
+        let qcols = (cols as f32 * cell / qc).ceil() as i64 + 1;
+        let end_key = |x: f32, y: f32| -> i64 {
+            (y / qc).floor() as i64 * qcols + (x / qc).floor() as i64
+        };
+        let mut buckets: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+        for (i, c) in cands.iter().enumerate() {
+            let a = end_key(c.pts[0].0, c.pts[0].1);
+            let b = end_key(c.pts[c.pts.len() - 1].0, c.pts[c.pts.len() - 1].1);
+            let key = if a < b { (a, b) } else { (b, a) };
+            buckets.entry(key).or_default().push(i);
+        }
+        let jaccard = |a: &std::collections::BTreeSet<u32>,
+                       b: &std::collections::BTreeSet<u32>| {
+            let both = a.intersection(b).count() as f32;
+            both / ((a.len() + b.len()) as f32 - both)
+        };
+        let mut pool: Vec<usize> = Vec::new();
+        for bucket in buckets.values() {
+            let mut reps: Vec<usize> = Vec::new();
+            for &i in bucket {
+                match reps
+                    .iter()
+                    .position(|&r| jaccard(&cands[i].sig, &cands[r].sig) >= Self::TRAIL_DEDUPE)
+                {
+                    Some(r) => {
+                        if cands[i].len > cands[reps[r]].len {
+                            reps[r] = i;
+                        }
+                    }
+                    None => reps.push(i),
+                }
+            }
+            pool.extend(reps);
+        }
+        pool.sort_unstable();
+
+        // Lazy greedy: stale heap entries are upper bounds since gains
+        // only shrink — a popped candidate is rescanned only until it
+        // still tops the heap, then it is provably best.
+        let mut covered = vec![false; size];
+        let mut used = vec![false; cands.len()];
+        let mut selected: Vec<usize> = Vec::new();
+        let mut served = 0.0f64;
+        let target = mass * Self::TRAIL_THETA as f64;
+        let floor = (mass * Self::TRAIL_MIN_GAIN as f64).max(f64::MIN_POSITIVE);
+        let mut heap = std::collections::BinaryHeap::new();
+        for &c in &pool {
+            let g: f64 = cands[c]
+                .cells
+                .iter()
+                .map(|&i| demand[i as usize] as f64)
+                .sum();
+            if g > 0.0 {
+                heap.push((g.to_bits(), std::cmp::Reverse(c)));
+            }
+        }
+        while served < target {
+            let Some((_, std::cmp::Reverse(c))) = heap.pop() else { break };
+            if used[c] {
+                continue;
+            }
+            let g: f64 = cands[c]
+                .cells
+                .iter()
+                .filter(|&&i| !covered[i as usize])
+                .map(|&i| demand[i as usize] as f64)
+                .sum();
+            if let Some(&(top, _)) = heap.peek() {
+                if g.to_bits() < top {
+                    heap.push((g.to_bits(), std::cmp::Reverse(c)));
+                    continue;
+                }
+            }
+            if g <= floor {
+                break;
+            }
+            used[c] = true;
+            selected.push(c);
+            for &i in &cands[c].cells {
+                let i = i as usize;
+                if !covered[i] {
+                    covered[i] = true;
+                    served += demand[i] as f64;
+                }
+            }
+        }
+
+        // Drop pass: later picks can make an early pick redundant —
+        // remove any selected corridor whose unique demand is <= floor.
+        if selected.len() > 1 {
+            let mut cover_count = vec![0u16; size];
+            for &c in &selected {
+                for &i in &cands[c].cells {
+                    cover_count[i as usize] += 1;
+                }
+            }
+            let mut keep = vec![true; cands.len()];
+            for &c in &selected {
+                let unique: f64 = cands[c]
+                    .cells
+                    .iter()
+                    .filter(|&&i| cover_count[i as usize] == 1)
+                    .map(|&i| demand[i as usize] as f64)
+                    .sum();
+                if unique <= floor {
+                    keep[c] = false;
+                    for &i in &cands[c].cells {
+                        cover_count[i as usize] -= 1;
+                    }
+                }
+            }
+            selected.retain(|&c| keep[c]);
+        }
+
+        self.trails = selected
+            .into_iter()
+            .map(|c| std::mem::take(&mut cands[c].pts))
+            .collect();
     }
 
 }
@@ -1786,6 +2016,62 @@ mod tests {
     }
 
     #[test]
+    fn route_polylines_are_kept_and_cleaned_with_the_route() {
+        let mut cache = FerryRouteCache::default();
+        cache.insert([1; 4], true, 0);
+        cache.record_footpath([1; 4], &[(0.0, 0.0), (48.0, 0.0), (96.0, 0.0)]);
+        assert_eq!(cache.route_polylines.len(), 1);
+        cache.remove([1; 4]);
+        assert!(cache.route_polylines.is_empty());
+    }
+
+    #[test]
+    fn trail_cover_merges_duplicate_corridors() {
+        let mut cache = FerryRouteCache::default();
+        // Two near-identical corridors merge into one candidate...
+        cache.record_footpath([1; 4], &[(0.0, 320.0), (400.0, 320.0), (800.0, 320.0)]);
+        cache.record_footpath([2; 4], &[(4.0, 326.0), (400.0, 326.0), (796.0, 326.0)]);
+        // ...and a far corridor adds a second, unavoidable trail.
+        cache.record_footpath([3; 4], &[(0.0, 600.0), (400.0, 600.0), (800.0, 600.0)]);
+        cache.solve_trail_cover(64, 64);
+        assert_eq!(cache.trails.len(), 2);
+        assert!(
+            cache.trails.iter().any(|t| t.len() == 3 && t[0] == (0.0, 320.0)),
+            "the longest variant is kept as the corridor representative"
+        );
+    }
+
+    #[test]
+    fn trail_cover_skips_paths_with_no_new_coverage() {
+        let mut cache = FerryRouteCache::default();
+        cache.record_footpath([1; 4], &[(0.0, 320.0), (400.0, 320.0), (800.0, 320.0)]);
+        // Entirely inside the trunk corridor — adds no unique demand.
+        cache.record_footpath([2; 4], &[(200.0, 322.0), (400.0, 322.0)]);
+        cache.solve_trail_cover(64, 64);
+        assert_eq!(cache.trails.len(), 1);
+    }
+
+    #[test]
+    fn trail_cover_is_deterministic() {
+        let build = || {
+            let mut cache = FerryRouteCache::default();
+            cache.record_footpath([1; 4], &[(0.0, 100.0), (300.0, 120.0), (600.0, 100.0)]);
+            cache.record_footpath([2; 4], &[(50.0, 400.0), (400.0, 380.0)]);
+            cache.record_footpath([3; 4], &[(0.0, 100.0), (300.0, 110.0), (600.0, 105.0)]);
+            cache.solve_trail_cover(64, 64);
+            cache.trails
+        };
+        assert_eq!(build(), build());
+    }
+
+    #[test]
+    fn publish_traffic_solves_trails_without_panicking() {
+        let mut w = World::new(10, 42).unwrap();
+        w.publish_traffic();
+        assert_eq!(w.trail_paths().count(), 0, "no routes proven yet — empty solve");
+    }
+
+    #[test]
     fn roads_detour_around_water_bodies() {
         let mut w = World::new_with_size(40, 7, Hill::default(), MapSize::X4).unwrap();
         // Find a horizontal land-water-land stretch wide enough for the
@@ -2415,6 +2701,11 @@ impl World {
                 });
             }
         }
+        // Dawn cover solve: pick the minimal trail corridor set from the
+        // proven-route pool. Evidence only — consumption lands later.
+        let cols = (self.map.spec.width() / FerryRouteCache::TRAIL_CELL).ceil() as usize;
+        let rows = (self.map.spec.height() / FerryRouteCache::TRAIL_CELL).ceil() as usize;
+        self.water.ferry_routes.solve_trail_cover(cols, rows);
     }
     /// Lookahead point along a built road corridor serving `origin ->
     /// goal-market`: pure pursuit 40 units ahead of the mover's closest
@@ -2897,6 +3188,14 @@ impl World {
 
     pub(super) fn cached_footpaths(&self) -> impl Iterator<Item = &[f32; 4]> {
         self.water.ferry_routes.footpaths.values().map(|(segment, _)| segment)
+    }
+
+    /// The corridor set chosen by the last dawn cover solve — the
+    /// minimal trail network, evidence layer only for now. Consumed by
+    /// the corridor steering branch when that lands.
+    #[allow(dead_code)]
+    pub(super) fn trail_paths(&self) -> impl Iterator<Item = &[(f32, f32)]> {
+        self.water.ferry_routes.trails.iter().map(|t| t.as_slice())
     }
 
     fn ferry_land_reachable(&mut self, x: f32, y: f32, tx: f32, ty: f32) -> bool {

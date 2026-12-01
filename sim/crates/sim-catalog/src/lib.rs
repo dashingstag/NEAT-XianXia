@@ -37,6 +37,8 @@ impl GoodId {
     pub const SPIRIT_HERB: Self = Self(12);
     pub const SPEAR: Self = Self(13);
     pub const BOW: Self = Self(14);
+    pub const RATION: Self = Self(15);
+    pub const SPIRIT_STONE: Self = Self(16);
 }
 
 impl FamilyId {
@@ -65,6 +67,14 @@ impl ActionId {
     pub const CRAFT_WEAPON: Self = Self(13);
     pub const STUDY: Self = Self(14);
     pub const TEACH: Self = Self(15);
+    pub const BUILD_SHOP: Self = Self(16);
+    pub const BUILD_WORKSHOP: Self = Self(17);
+    pub const BUILD_PORT: Self = Self(18);
+    pub const JOIN_GUILD: Self = Self(19);
+    pub const CRAFT_RATION: Self = Self(20);
+    pub const JOIN_EXPEDITION: Self = Self(21);
+    pub const INVESTIGATE: Self = Self(22);
+    pub const RETURN_GUILD: Self = Self(23);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

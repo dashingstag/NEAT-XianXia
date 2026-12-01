@@ -83,6 +83,8 @@ pub enum ClientCommand {
         #[serde(default = "default_wealth_limit")]
         limit: usize,
     },
+    GetGuild,
+    GetUrban,
 }
 
 fn default_true() -> bool {

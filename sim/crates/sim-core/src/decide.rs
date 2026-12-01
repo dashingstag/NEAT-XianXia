@@ -131,6 +131,37 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         SensorId::ASPIRATION_SCHOOL,
         if asp_school { 1.0 } else { 0.0 },
     );
+    let tr = world.guild.traits.get(i).copied().unwrap_or_default();
+    s.set(SensorId::TRAIT_CURIOUS, tr.curious);
+    s.set(SensorId::TRAIT_DARING, tr.daring);
+    s.set(SensorId::TRAIT_CAUTIOUS, tr.cautious);
+    s.set(
+        SensorId::GUILD_MEMBER,
+        if world.guild.is_member(i as u32) {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    let (open_jobs, guild_rations) = world
+        .guild
+        .halls
+        .iter()
+        .find(|h| h.market == a.home[i])
+        .map(|h| {
+            let open = h
+                .contracts
+                .iter()
+                .filter(|c| c.claimed_by_party.is_none() && !c.settled)
+                .count();
+            (
+                if open > 0 { 1.0 } else { 0.0 },
+                (h.rations as f32 / 20.0).clamp(0.0, 1.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0));
+    s.set(SensorId::GUILD_JOBS_OPEN, open_jobs);
+    s.set(SensorId::GUILD_RATIONS, guild_rations);
     s
 }
 
@@ -262,6 +293,22 @@ fn pick_target_for_family(
         }
         FamilyId::BUILD => {
             let m = world.economy.markets.get(home as usize)?;
+            if !world.urban.has_port(home)
+                && world
+                    .urban
+                    .water_blocks
+                    .iter()
+                    .any(|w| w.market == home && w.hits >= 3)
+                && m.stock[GoodId::TIMBER.0 as usize] >= 6
+            {
+                return Some((ActionId::BUILD_PORT, home, GoodId::TIMBER));
+            }
+            if m.shops < 3 && m.stock[GoodId::TIMBER.0 as usize] >= 4 {
+                return Some((ActionId::BUILD_SHOP, home, GoodId::TIMBER));
+            }
+            if m.workshops < 3 && m.stock[GoodId::STONE.0 as usize] >= 4 {
+                return Some((ActionId::BUILD_WORKSHOP, home, GoodId::STONE));
+            }
             if a.weapon[i] == 0 && m.stock[GoodId::TIMBER.0 as usize] >= 2 {
                 return Some((ActionId::CRAFT_WEAPON, home, GoodId::SPEAR));
             }

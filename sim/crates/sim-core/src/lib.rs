@@ -12,8 +12,10 @@ pub mod ecology;
 pub mod economy;
 pub mod education;
 pub mod events;
+pub mod guild;
 pub mod map;
 pub mod spatial;
+pub mod urban;
 
 use agents::{Agents, DecisionRecord};
 use decide::{decide_agent, Decision, FAMILY_COUNT};
@@ -21,6 +23,7 @@ use ecology::Ecology;
 use economy::{Economy, GoodAccount, Market, ResourcePatch};
 use education::Education;
 use events::{EventQueue, SimEvent};
+use guild::GuildSystem;
 use map::{Exploration, MapSize, WorldMap};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
 use rayon::prelude::*;
@@ -28,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use sim_catalog::{ActionId, Catalog, GoodId};
 use spatial::SpatialGrid;
 use std::collections::BTreeMap;
+use urban::{BuildingKind, Urban};
 
 pub const DT: f32 = 0.1;
 pub const TICKS_PER_DAY: u64 = 3000;
@@ -84,6 +88,8 @@ pub struct World {
     pub economy: Economy,
     pub ecology: Ecology,
     pub education: Education,
+    pub urban: Urban,
+    pub guild: GuildSystem,
     pub stats: Statistics,
     pub events: EventQueue,
     pub watched_agent: Option<usize>,
@@ -204,6 +210,9 @@ impl World {
         let ecology = Ecology::seed_initial(&map, &catalog, animal_count, &mut rng);
         let mut education = Education::default();
         education.ensure_len(agent_count);
+        let urban = Urban::default();
+        let mut guild = GuildSystem::default();
+        guild.ensure_traits(seed, agent_count);
 
         let mut world = Self {
             seed,
@@ -220,6 +229,8 @@ impl World {
             economy,
             ecology,
             education,
+            urban,
+            guild,
             stats: Statistics::default(),
             events: EventQueue::default(),
             watched_agent: Some(0),
@@ -411,6 +422,9 @@ impl World {
                     if self.map.is_walkable(cx, cy) {
                         self.agents.x[i] = cx;
                         self.agents.y[i] = cy;
+                        if (6.0..20.0).contains(&self.hour_of_day()) {
+                            self.urban.record_daytime_traffic(cx, cy);
+                        }
                         if self.explored.mark_pos(&self.map, cx, cy) {
                             self.stats.chunks_explored += 1;
                             self.events.push(SimEvent::ChunkExplored {
@@ -418,6 +432,8 @@ impl World {
                                 chunk: self.map.spec.chunk_of(cx, cy),
                             });
                         }
+                    } else {
+                        self.urban.report_water_block(self.agents.home[i], cx, cy);
                     }
                     continue;
                 }
@@ -439,7 +455,12 @@ impl World {
             | ActionId::TRADE_ROUTE
             | ActionId::MINT_ORE
             | ActionId::BUILD_SHELTER
+            | ActionId::BUILD_SHOP
+            | ActionId::BUILD_WORKSHOP
+            | ActionId::BUILD_PORT
             | ActionId::CRAFT_WEAPON
+            | ActionId::JOIN_GUILD
+            | ActionId::CRAFT_RATION
             | ActionId::SOCIALIZE => self
                 .economy
                 .markets
@@ -577,6 +598,15 @@ impl World {
                         self.economy.ledger.commit_good_consumption(res_id, true);
                         m.shelters += 1;
                         m.homes += 1;
+                        let (mx, my) = (m.x, m.y);
+                        self.urban.add_building(
+                            target,
+                            BuildingKind::Home,
+                            mx + (m.homes as f32 * 8.0),
+                            my,
+                            Some(i as u32),
+                            self.catalog.rules.lease_review_copper,
+                        );
                         self.stats.shelters_built += 1;
                         Some("built_shelter")
                     } else {
@@ -584,6 +614,119 @@ impl World {
                     }
                 } else {
                     Some("invalid_market")
+                }
+            }
+            ActionId::BUILD_SHOP => {
+                if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                    if let Some(res_id) =
+                        self.economy
+                            .ledger
+                            .reserve_good(m, GoodId::TIMBER, 4, "build_shop")
+                    {
+                        self.economy.ledger.commit_good_consumption(res_id, true);
+                        m.shops += 1;
+                        let (mx, my) = (m.x, m.y);
+                        self.urban.add_building(
+                            target,
+                            BuildingKind::Shop,
+                            mx - (m.shops as f32 * 10.0),
+                            my + 12.0,
+                            Some(i as u32),
+                            self.catalog.rules.lease_review_copper,
+                        );
+                        Some("built_shop")
+                    } else {
+                        Some("insufficient_timber")
+                    }
+                } else {
+                    Some("invalid_market")
+                }
+            }
+            ActionId::BUILD_WORKSHOP => {
+                if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                    if let Some(res_id) =
+                        self.economy
+                            .ledger
+                            .reserve_good(m, GoodId::STONE, 4, "build_workshop")
+                    {
+                        self.economy.ledger.commit_good_consumption(res_id, true);
+                        m.workshops += 1;
+                        let (mx, my) = (m.x, m.y);
+                        self.urban.add_building(
+                            target,
+                            BuildingKind::Workshop,
+                            mx + 14.0,
+                            my - (m.workshops as f32 * 10.0),
+                            Some(i as u32),
+                            self.catalog.rules.lease_review_copper,
+                        );
+                        Some("built_workshop")
+                    } else {
+                        Some("insufficient_stone")
+                    }
+                } else {
+                    Some("invalid_market")
+                }
+            }
+            ActionId::BUILD_PORT => {
+                if !self.urban.has_port(target) {
+                    if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                        if let Some(res_id) =
+                            self.economy
+                                .ledger
+                                .reserve_good(m, GoodId::TIMBER, 6, "build_port")
+                        {
+                            self.economy.ledger.commit_good_consumption(res_id, true);
+                            let (px, py) = self
+                                .urban
+                                .water_blocks
+                                .iter()
+                                .find(|w| w.market == target)
+                                .map(|w| (w.x, w.y))
+                                .unwrap_or((m.x + 32.0, m.y + 32.0));
+                            self.urban.build_port(target, px, py);
+                            Some("built_port")
+                        } else {
+                            Some("insufficient_timber")
+                        }
+                    } else {
+                        Some("invalid_market")
+                    }
+                } else {
+                    Some("port_exists")
+                }
+            }
+            ActionId::JOIN_GUILD => {
+                if let Some(h) = self.guild.halls.iter().find(|h| h.market == target) {
+                    let gid = h.id;
+                    self.guild.recruit(gid, i as u32);
+                    Some("joined_guild")
+                } else {
+                    Some("no_guild")
+                }
+            }
+            ActionId::CRAFT_RATION => {
+                if let Some(gid) = self
+                    .guild
+                    .halls
+                    .iter()
+                    .find(|h| h.market == target)
+                    .map(|h| h.id)
+                {
+                    if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                        let crafted = self
+                            .guild
+                            .craft_rations(gid, m, &mut self.economy.ledger, 2);
+                        if crafted > 0 {
+                            Some("crafted_rations")
+                        } else {
+                            Some("insufficient_food_or_treasury")
+                        }
+                    } else {
+                        Some("invalid_market")
+                    }
+                } else {
+                    Some("no_guild")
                 }
             }
             ActionId::SOCIALIZE => {
@@ -712,10 +855,38 @@ impl World {
 
     fn phase_economy_and_urban(&mut self) {
         if self.tick % 20 == 0 {
-            for m in &mut self.economy.markets {
-                m.update_prices();
+            for idx in 0..self.economy.markets.len() {
+                self.economy.markets[idx].update_prices();
+                let pop = self.settlement_population(idx as u32);
+                let m = &self.economy.markets[idx];
+                let tier = self
+                    .catalog
+                    .settlement_tier(pop, m.homes, m.shops, m.workshops)
+                    .tier
+                    .clone();
+                if tier == "town" || tier == "village" {
+                    let members: Vec<u32> = (0..self.agents.len())
+                        .filter(|&a| self.agents.alive[a] && self.agents.home[a] == idx as u32)
+                        .take(3)
+                        .map(|a| a as u32)
+                        .collect();
+                    self.urban.update_council(idx as u32, &tier, members);
+                }
+                if tier == "town" && !self.urban.banks.iter().any(|b| b.market == idx as u32) {
+                    self.urban.open_bank(
+                        &mut self.economy.markets[idx],
+                        400,
+                        &mut self.economy.ledger,
+                    );
+                }
             }
         }
+        self.guild.step_parties(
+            &mut self.economy.ledger,
+            &mut self.agents.coins,
+            &self.agents.alive,
+            DT,
+        );
     }
 
     fn phase_ecology(&mut self) {
@@ -755,13 +926,20 @@ impl World {
         if meat_idx < agent_cargo.len() {
             agent_cargo[meat_idx] += self.ecology.total_carcass_meat();
         }
+        for good in [GoodId::RATION, GoodId::SPIRIT_HERB, GoodId::SPIRIT_STONE] {
+            let idx = good.0 as usize;
+            if idx < agent_cargo.len() {
+                agent_cargo[idx] += self.guild.total_goods(good);
+            }
+        }
         self.economy
             .audit_goods(&self.catalog, agent_food_berries, &agent_cargo)
     }
 
     pub fn audit_coins(&self) -> i128 {
         let agent_coins: u64 = self.agents.coins.iter().sum();
-        self.economy.audit_coins(agent_coins)
+        let extra_coins = self.urban.total_bank_coins() + self.guild.total_treasury_coins();
+        self.economy.audit_coins(agent_coins + extra_coins)
     }
 
     pub fn check_invariants(&self) -> Result<(), String> {
@@ -878,6 +1056,10 @@ impl World {
         mix(&mut h, self.ecology.alive_count() as u64);
         mix(&mut h, self.ecology.carcasses.len() as u64);
         mix(&mut h, self.education.schools.len() as u64);
+        mix(&mut h, self.urban.buildings.len() as u64);
+        mix(&mut h, self.urban.total_bank_coins());
+        mix(&mut h, self.guild.halls.len() as u64);
+        mix(&mut h, self.guild.total_treasury_coins());
         for m in &self.economy.markets {
             mix(&mut h, m.coins);
             for &s in &m.stock {
@@ -995,5 +1177,105 @@ mod tests {
                 "seed {seed}: expected Teacher goal_completed"
             );
         }
+    }
+
+    #[test]
+    fn m4_urban_promotes_town_and_banks_ports_conserve() {
+        let mut w = World::new(120, 42, MapSize::Classic).unwrap();
+        // Give market 0 enough timber & stone and verify buildings + catalog town promotion + bank + loans.
+        w.economy.markets[0].homes = 3;
+        w.economy.markets[0].shops = 3;
+        w.economy.markets[0].workshops = 3;
+        let pop = w.settlement_population(0);
+        assert_eq!(
+            w.catalog.settlement_tier(pop, 3, 3, 3).tier,
+            "town",
+            "expected catalog town promotion at pop={pop}"
+        );
+        for _ in 0..25 {
+            w.step(false);
+        }
+        assert!(
+            w.urban
+                .councils
+                .iter()
+                .any(|c| c.market == 0 && c.promoted_tier == "town"),
+            "expected municipal council promoted to town"
+        );
+        assert!(
+            w.urban.banks.iter().any(|b| b.market == 0),
+            "expected town bank opened"
+        );
+        assert!(w.urban.issue_loan(0, 0, 50, &mut w.agents.coins[0]));
+        w.check_invariants().unwrap();
+        assert_eq!(w.urban.repay_loan(0, 0, 50, &mut w.agents.coins[0]), 50);
+        w.check_invariants().unwrap();
+
+        // Water-block reports trigger port + ship creation.
+        for _ in 0..3 {
+            w.urban.report_water_block(0, 500.0, 500.0);
+        }
+        w.urban.build_port(0, 500.0, 500.0);
+        assert!(w.urban.has_port(0));
+        assert_eq!(w.urban.ships.len(), 1);
+        w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m4_guild_end_to_end_expedition_and_interruption() {
+        let mut w = World::new(32, 42, MapSize::Classic).unwrap();
+        let (mx, my) = (w.economy.markets[0].x, w.economy.markets[0].y);
+        let gid = w
+            .guild
+            .found_guild(&mut w.economy.markets[0], 500, mx + 220.0, my + 120.0)
+            .unwrap();
+        w.check_invariants().unwrap();
+
+        // Recruit 6 villagers and verify party cap = 5.
+        for aid in 0..6u32 {
+            assert!(w.guild.recruit(gid, aid));
+        }
+        let pid = w.guild.form_party(gid, 0, 0).unwrap();
+        assert!(
+            w.guild.form_party(gid, 0, 1).is_none(),
+            "double claim must fail"
+        );
+        for aid in 1..5u32 {
+            assert!(w.guild.join_party(gid, pid, aid));
+        }
+        assert!(
+            !w.guild.join_party(gid, pid, 5),
+            "6th member must be rejected"
+        );
+
+        // Craft conserved rations from market berries and depart.
+        let crafted =
+            w.guild
+                .craft_rations(gid, &mut w.economy.markets[0], &mut w.economy.ledger, 15);
+        assert_eq!(crafted, 15);
+        w.check_invariants().unwrap();
+        assert!(w.guild.provision_and_depart(gid, pid));
+
+        // Simulate until party explores, investigates, returns, and settles.
+        for _ in 0..200 {
+            w.step(false);
+        }
+        w.check_invariants().unwrap();
+        let hall = &w.guild.halls[gid as usize];
+        assert_eq!(hall.completed_expeditions, 1);
+        assert!(hall.known_sites[0].surveyed);
+        assert!(
+            hall.contracts.len() >= 2,
+            "expected follow-up RetrieveSample contract unlocked"
+        );
+        assert!(hall.spirit_herbs > 0 || hall.parties[pid as usize].retreated);
+
+        // Test abandoned party releases contract and returns rations cleanly.
+        let pid2 = w.guild.form_party(gid, 1, 5).unwrap();
+        assert!(w.guild.remove_member(gid, pid2, 5));
+        assert!(w.guild.halls[gid as usize].contracts[1]
+            .claimed_by_party
+            .is_none());
+        w.check_invariants().unwrap();
     }
 }

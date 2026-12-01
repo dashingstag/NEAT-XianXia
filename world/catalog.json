@@ -13,7 +13,9 @@
     { "id": 9, "key": "wood_axe", "name": "Wood Axe", "weight": 4, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-carpenter.png", "fallback_color": "#b88a5a" },
     { "id": 10, "key": "pickaxe", "name": "Pickaxe", "weight": 5, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-blacksmith.png", "fallback_color": "#8f9aa6" },
     { "id": 11, "key": "meat", "name": "Meat", "weight": 2, "mint_value": 0, "nutrition": 55, "glyph": "site-glyphs-xianxia/shop-butcher.png", "fallback_color": "#c45b5b" },
-    { "id": 12, "key": "spirit_herb", "name": "Spirit Herb", "weight": 1, "mint_value": 0, "nutrition": 15, "glyph": "terrain-flora-xianxia/spirit-herbs.png", "fallback_color": "#5ad2b8" }
+    { "id": 12, "key": "spirit_herb", "name": "Spirit Herb", "weight": 1, "mint_value": 0, "nutrition": 15, "glyph": "terrain-flora-xianxia/spirit-herbs.png", "fallback_color": "#5ad2b8" },
+    { "id": 13, "key": "spear", "name": "Spear", "weight": 3, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-hunter.png", "fallback_color": "#b89f74" },
+    { "id": 14, "key": "bow", "name": "Bow", "weight": 2, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-hunter.png", "fallback_color": "#a07c52" }
   ],
   "species": [
     { "id": 0, "key": "rabbit", "name": "Rabbit", "predator": false, "max_health": 30, "speed": 26.0, "meat_portions": 2, "glyph": "lod/dots/rabbit.png", "fallback_color": "#f0e8d5", "fallback_shape": "circle" },
@@ -56,7 +58,12 @@
     { "id": 7, "key": "build_shelter", "family": 3, "label": "Building Shelter", "pose": "build", "color": "#df9c78" },
     { "id": 8, "key": "found_camp", "family": 3, "label": "Founding Settlement", "pose": "build", "color": "#e88a68" },
     { "id": 9, "key": "socialize", "family": 4, "label": "Socializing", "pose": "social", "color": "#cbb1de" },
-    { "id": 10, "key": "explore_frontier", "family": 5, "label": "Exploring Frontier", "pose": "scout", "color": "#76d4c4" }
+    { "id": 10, "key": "explore_frontier", "family": 5, "label": "Exploring Frontier", "pose": "scout", "color": "#76d4c4" },
+    { "id": 11, "key": "hunt", "family": 1, "label": "Hunting Wildlife", "pose": "hunt", "color": "#d4795c" },
+    { "id": 12, "key": "butcher_carcass", "family": 1, "label": "Butchering Carcass", "pose": "gather", "color": "#c96262" },
+    { "id": 13, "key": "craft_weapon", "family": 3, "label": "Crafting Weapon", "pose": "craft", "color": "#c8a368" },
+    { "id": 14, "key": "study", "family": 4, "label": "Studying", "pose": "study", "color": "#9bb7e0" },
+    { "id": 15, "key": "teach", "family": 4, "label": "Teaching", "pose": "teach", "color": "#f2cf7e" }
   ],
   "rules": {
     "max_markets": 64,

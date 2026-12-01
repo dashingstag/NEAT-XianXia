@@ -35,6 +35,8 @@ impl GoodId {
     pub const PICKAXE: Self = Self(10);
     pub const MEAT: Self = Self(11);
     pub const SPIRIT_HERB: Self = Self(12);
+    pub const SPEAR: Self = Self(13);
+    pub const BOW: Self = Self(14);
 }
 
 impl FamilyId {
@@ -58,6 +60,11 @@ impl ActionId {
     pub const FOUND_CAMP: Self = Self(8);
     pub const SOCIALIZE: Self = Self(9);
     pub const EXPLORE_FRONTIER: Self = Self(10);
+    pub const HUNT: Self = Self(11);
+    pub const BUTCHER_CARCASS: Self = Self(12);
+    pub const CRAFT_WEAPON: Self = Self(13);
+    pub const STUDY: Self = Self(14);
+    pub const TEACH: Self = Self(15);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

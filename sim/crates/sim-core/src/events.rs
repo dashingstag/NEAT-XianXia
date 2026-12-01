@@ -25,6 +25,16 @@ pub enum SimEvent {
         agent: u32,
         chunk: u32,
     },
+    AnimalKilled {
+        hunter: u32,
+        animal: u32,
+        meat_portions: u64,
+    },
+    LessonTaught {
+        teacher: u32,
+        school: u32,
+        tick: u64,
+    },
 }
 
 #[derive(Clone, Debug, Default)]

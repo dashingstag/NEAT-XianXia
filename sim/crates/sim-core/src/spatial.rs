@@ -199,4 +199,18 @@ impl SpatialGrid {
         );
         out
     }
+
+    pub fn animals_near(&self, x: f32, y: f32, radius: f32, limit: usize) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.query_rect_bucket(
+            &self.animal_cells,
+            x - radius,
+            y - radius,
+            x + radius,
+            y + radius,
+            limit,
+            &mut out,
+        );
+        out
+    }
 }

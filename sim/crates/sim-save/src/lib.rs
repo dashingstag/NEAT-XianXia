@@ -11,6 +11,7 @@ use sim_core::{
     agents::Agents,
     ecology::Ecology,
     economy::Economy,
+    education::Education,
     events::EventQueue,
     map::{Exploration, WorldMap},
     spatial::SpatialGrid,
@@ -177,6 +178,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     )?;
     archive.insert_postcard("economy", 1, &world.economy)?;
     archive.insert_postcard("ecology", 1, &world.ecology)?;
+    archive.insert_postcard("education", 1, &world.education)?;
     archive.encode_bytes()
 }
 
@@ -200,6 +202,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         .ok_or("missing required economy chunk")?;
     // Optional subsystem chunks fall back cleanly to Default when absent.
     let ecology: Ecology = archive.take_postcard("ecology", 1)?.unwrap_or_default();
+    let mut education: Education = archive.take_postcard("education", 1)?.unwrap_or_default();
+    education.ensure_len(agents_chunk.agents.len());
 
     let mut world = World {
         seed: meta.seed,
@@ -215,6 +219,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         brains: Vec::new(),
         economy,
         ecology,
+        education,
         stats: meta.stats,
         events: EventQueue::default(),
         watched_agent: Some(0),
@@ -278,5 +283,17 @@ mod tests {
         let patched = archive.encode_bytes().unwrap();
         let loaded = decode_world(&patched).unwrap();
         assert_eq!(loaded.state_digest(), world.state_digest());
+    }
+
+    #[test]
+    fn missing_optional_education_chunk_defaults_cleanly() {
+        let world = World::new(16, 13, MapSize::Classic).unwrap();
+        let bytes = encode_world(&world).unwrap();
+        let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
+        archive.chunks.remove("education");
+        let patched = archive.encode_bytes().unwrap();
+        let loaded = decode_world(&patched).unwrap();
+        assert_eq!(loaded.education.agents.len(), 16);
+        loaded.check_invariants().unwrap();
     }
 }

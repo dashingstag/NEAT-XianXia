@@ -10,6 +10,7 @@ pub mod agents;
 pub mod decide;
 pub mod ecology;
 pub mod economy;
+pub mod education;
 pub mod events;
 pub mod map;
 pub mod spatial;
@@ -18,6 +19,7 @@ use agents::{Agents, DecisionRecord};
 use decide::{decide_agent, Decision, FAMILY_COUNT};
 use ecology::Ecology;
 use economy::{Economy, GoodAccount, Market, ResourcePatch};
+use education::Education;
 use events::{EventQueue, SimEvent};
 use map::{Exploration, MapSize, WorldMap};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
@@ -81,6 +83,7 @@ pub struct World {
     pub brains: Vec<Compiled>,
     pub economy: Economy,
     pub ecology: Ecology,
+    pub education: Education,
     pub stats: Statistics,
     pub events: EventQueue,
     pub watched_agent: Option<usize>,
@@ -199,6 +202,8 @@ impl World {
 
         let animal_count = (48.0 * size.side_scale()) as usize;
         let ecology = Ecology::seed_initial(&map, &catalog, animal_count, &mut rng);
+        let mut education = Education::default();
+        education.ensure_len(agent_count);
 
         let mut world = Self {
             seed,
@@ -214,6 +219,7 @@ impl World {
             brains,
             economy,
             ecology,
+            education,
             stats: Statistics::default(),
             events: EventQueue::default(),
             watched_agent: Some(0),
@@ -229,6 +235,7 @@ impl World {
             .iter()
             .map(|g| Compiled::compile(g, FAMILY_COUNT as u16))
             .collect();
+        self.ecology.rebuild_brains();
     }
 
     pub fn rebuild_spatial(&mut self) {
@@ -368,6 +375,15 @@ impl World {
             self.agents.action[i] = d.action;
             self.agents.target[i] = d.target;
             self.agents.last_decision_tick[i] = self.tick;
+            if d.aspiration_opportunity || d.aspiration_aligned {
+                self.education.ensure_len(i + 1);
+                if d.aspiration_opportunity {
+                    self.education.agents[i].opportunity_decisions += 1;
+                }
+                if d.aspiration_aligned {
+                    self.education.agents[i].aligned_choices += 1;
+                }
+            }
             if self.watched_agent == Some(i) {
                 self.last_decisions.insert(i, d.to_record(self.tick, None));
             }
@@ -423,11 +439,29 @@ impl World {
             | ActionId::TRADE_ROUTE
             | ActionId::MINT_ORE
             | ActionId::BUILD_SHELTER
+            | ActionId::CRAFT_WEAPON
             | ActionId::SOCIALIZE => self
                 .economy
                 .markets
                 .get(target as usize)
                 .map(|m| (m.x, m.y)),
+            ActionId::HUNT => self
+                .ecology
+                .animals
+                .get(target as usize)
+                .filter(|a| a.alive)
+                .map(|a| (a.x, a.y)),
+            ActionId::BUTCHER_CARCASS => self
+                .ecology
+                .carcasses
+                .iter()
+                .find(|c| c.id == target && c.portions > 0)
+                .map(|c| (c.x, c.y)),
+            ActionId::STUDY | ActionId::TEACH => self
+                .education
+                .schools
+                .get(target as usize)
+                .map(|s| (s.x, s.y)),
             ActionId::EXPLORE_FRONTIER | ActionId::FOUND_CAMP => {
                 let home = self.agents.home[i] as usize;
                 let m = self.economy.markets.get(home)?;
@@ -556,6 +590,95 @@ impl World {
                 self.agents.happiness[i] = (self.agents.happiness[i] + 0.05).min(1.0);
                 Some("socialized")
             }
+            ActionId::CRAFT_WEAPON => {
+                if self.agents.weapon[i] == 0 {
+                    if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                        if let Some(res_id) =
+                            self.economy
+                                .ledger
+                                .reserve_good(m, GoodId::TIMBER, 2, "craft_weapon")
+                        {
+                            self.economy.ledger.commit_good_consumption(res_id, true);
+                            self.economy.ledger.renewed[GoodId::SPEAR.0 as usize] += 1;
+                            self.agents.weapon[i] = GoodId::SPEAR.0;
+                            Some("crafted_spear")
+                        } else {
+                            Some("insufficient_timber")
+                        }
+                    } else {
+                        Some("invalid_market")
+                    }
+                } else {
+                    Some("already_armed")
+                }
+            }
+            ActionId::HUNT => {
+                let idx = target as usize;
+                let armed_bonus = if self.agents.weapon[i] != 0 {
+                    26.0
+                } else {
+                    12.0
+                };
+                if let Some(a) = self.ecology.animals.get_mut(idx) {
+                    if a.alive {
+                        a.health -= armed_bonus;
+                        if a.health <= 0.0 {
+                            let meat = self.ecology.kill_animal(idx, &self.catalog);
+                            self.economy.ledger.renewed[GoodId::MEAT.0 as usize] += meat;
+                            self.events.push(SimEvent::AnimalKilled {
+                                hunter: i as u32,
+                                animal: target,
+                                meat_portions: meat,
+                            });
+                            Some("hunted_kill")
+                        } else {
+                            Some("hunted_wounded")
+                        }
+                    } else {
+                        Some("prey_gone")
+                    }
+                } else {
+                    Some("invalid_prey")
+                }
+            }
+            ActionId::BUTCHER_CARCASS => {
+                if self.agents.cargo[i] == 0 {
+                    if let Some(c) = self.ecology.carcasses.iter_mut().find(|c| c.id == target) {
+                        if c.portions > 0 {
+                            let take = c.portions.min(3);
+                            c.portions -= take;
+                            self.agents.cargo[i] = take;
+                            self.agents.cargo_kind[i] = GoodId::MEAT;
+                            self.agents.gathers[i] += 1;
+                            self.economy.total_gathers += 1;
+                            Some("butchered")
+                        } else {
+                            Some("carcass_empty")
+                        }
+                    } else {
+                        Some("carcass_gone")
+                    }
+                } else {
+                    Some("cargo_full")
+                }
+            }
+            ActionId::STUDY => {
+                self.education.record_study(i);
+                Some("studied")
+            }
+            ActionId::TEACH => {
+                if self.education.record_lesson(i, target) {
+                    self.agents.happiness[i] = (self.agents.happiness[i] + 0.08).min(1.0);
+                    self.events.push(SimEvent::LessonTaught {
+                        teacher: i as u32,
+                        school: target,
+                        tick: self.tick,
+                    });
+                    Some("taught_lesson")
+                } else {
+                    Some("invalid_school")
+                }
+            }
             _ => None,
         };
 
@@ -596,8 +719,22 @@ impl World {
     }
 
     fn phase_ecology(&mut self) {
-        self.ecology
-            .step(&self.map, &self.catalog, DT, &mut self.rng);
+        let hour = self.hour_of_day();
+        let report = self.ecology.step(
+            &self.map,
+            &self.catalog,
+            &self.spatial,
+            hour,
+            DT,
+            &mut self.rng,
+        );
+        self.economy.ledger.renewed[GoodId::MEAT.0 as usize] += report.meat_spawned;
+        self.economy.ledger.consumed[GoodId::MEAT.0 as usize] += report.meat_decayed;
+        for (agent_idx, dmg) in report.agent_damage {
+            if self.agents.alive.get(agent_idx).copied().unwrap_or(false) {
+                self.agents.health[agent_idx] = (self.agents.health[agent_idx] - dmg).max(0.0);
+            }
+        }
     }
 
     pub fn audit_goods(&self) -> Vec<GoodAccount> {
@@ -609,6 +746,14 @@ impl World {
             if k < agent_cargo.len() {
                 agent_cargo[k] += self.agents.cargo[i] as u64;
             }
+            let w = self.agents.weapon[i] as usize;
+            if w > 0 && w < agent_cargo.len() {
+                agent_cargo[w] += 1;
+            }
+        }
+        let meat_idx = GoodId::MEAT.0 as usize;
+        if meat_idx < agent_cargo.len() {
+            agent_cargo[meat_idx] += self.ecology.total_carcass_meat();
         }
         self.economy
             .audit_goods(&self.catalog, agent_food_berries, &agent_cargo)
@@ -727,8 +872,12 @@ impl World {
             mix(&mut h, self.agents.coins[i]);
             mix(&mut h, self.agents.food[i] as u64);
             mix(&mut h, self.agents.cargo[i] as u64);
+            mix(&mut h, self.agents.weapon[i] as u64);
             mix(&mut h, self.agents.action[i].0 as u64);
         }
+        mix(&mut h, self.ecology.alive_count() as u64);
+        mix(&mut h, self.ecology.carcasses.len() as u64);
+        mix(&mut h, self.education.schools.len() as u64);
         for m in &self.economy.markets {
             mix(&mut h, m.coins);
             for &s in &m.stock {
@@ -786,5 +935,65 @@ mod tests {
             w.step(true);
         }
         w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m3_five_seed_ecology_soak_no_extinction_and_conserved() {
+        for seed in [7u64, 17, 42, 77, 108] {
+            let mut w = World::new(48, seed, MapSize::Classic).unwrap();
+            for _ in 0..450 {
+                w.step(true);
+            }
+            w.check_invariants().unwrap();
+            let counts = w.ecology.species_alive_counts(&w.catalog);
+            for (sidx, &alive) in counts.iter().enumerate() {
+                assert!(
+                    alive > 0,
+                    "seed {seed}: species {sidx} went extinct during soak"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn m3_teacher_aspiration_fixture_offers_and_completes_teach() {
+        for seed in [17u64, 42, 77] {
+            let mut w = World::new(32, seed, MapSize::Classic).unwrap();
+            let pilot = 0usize;
+            let market = w.agents.home[pilot];
+            let (mx, my) = (
+                w.economy.markets[market as usize].x,
+                w.economy.markets[market as usize].y,
+            );
+            let school_id = w
+                .education
+                .prepare_school_demo(market, mx, my, pilot, w.agents.len());
+            let (sx, sy) = (
+                w.education.schools[school_id as usize].x,
+                w.education.schools[school_id as usize].y,
+            );
+            w.agents.x[pilot] = sx - 6.0;
+            w.agents.y[pilot] = sy - 6.0;
+            w.agents.hunger[pilot] = 10.0;
+            w.agents.energy[pilot] = 95.0;
+
+            for _ in 0..240 {
+                w.step(false);
+            }
+            w.check_invariants().unwrap();
+            let p = &w.education.agents[pilot];
+            assert!(
+                p.opportunity_decisions > 0,
+                "seed {seed}: expected Teacher opportunity_decisions > 0"
+            );
+            assert!(
+                p.aligned_choices > 0,
+                "seed {seed}: expected Teacher aligned_choices > 0"
+            );
+            assert!(
+                p.goal_completed && p.lessons_taught > 0,
+                "seed {seed}: expected Teacher goal_completed"
+            );
+        }
     }
 }

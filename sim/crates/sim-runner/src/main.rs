@@ -514,5 +514,19 @@ fn handle_command(
                 "rows": rows,
             }))
         }
+        ClientCommand::GetGuild => encode_control(&json!({
+            "ok": true,
+            "kind": "guild",
+            "halls": world.guild.halls,
+        })),
+        ClientCommand::GetUrban => encode_control(&json!({
+            "ok": true,
+            "kind": "urban",
+            "buildings": world.urban.buildings.len(),
+            "banks": world.urban.banks.len(),
+            "councils": world.urban.councils,
+            "ports": world.urban.ships.len(),
+            "road_cells": world.urban.road_cells.len(),
+        })),
     }
 }

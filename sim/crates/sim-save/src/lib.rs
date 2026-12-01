@@ -13,8 +13,10 @@ use sim_core::{
     economy::Economy,
     education::Education,
     events::EventQueue,
+    guild::GuildSystem,
     map::{Exploration, WorldMap},
     spatial::SpatialGrid,
+    urban::Urban,
     Statistics, World,
 };
 use std::{
@@ -179,6 +181,8 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("economy", 1, &world.economy)?;
     archive.insert_postcard("ecology", 1, &world.ecology)?;
     archive.insert_postcard("education", 1, &world.education)?;
+    archive.insert_postcard("urban", 1, &world.urban)?;
+    archive.insert_postcard("guild", 1, &world.guild)?;
     archive.encode_bytes()
 }
 
@@ -204,6 +208,9 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let ecology: Ecology = archive.take_postcard("ecology", 1)?.unwrap_or_default();
     let mut education: Education = archive.take_postcard("education", 1)?.unwrap_or_default();
     education.ensure_len(agents_chunk.agents.len());
+    let urban: Urban = archive.take_postcard("urban", 1)?.unwrap_or_default();
+    let mut guild: GuildSystem = archive.take_postcard("guild", 1)?.unwrap_or_default();
+    guild.ensure_traits(meta.seed, agents_chunk.agents.len());
 
     let mut world = World {
         seed: meta.seed,
@@ -220,6 +227,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         economy,
         ecology,
         education,
+        urban,
+        guild,
         stats: meta.stats,
         events: EventQueue::default(),
         watched_agent: Some(0),
@@ -279,7 +288,7 @@ mod tests {
             .insert("qi".to_string(), (1, vec![1, 2, 3, 4]));
         archive
             .chunks
-            .insert("guild".to_string(), (1, vec![9, 8, 7]));
+            .insert("countries".to_string(), (1, vec![9, 8, 7]));
         let patched = archive.encode_bytes().unwrap();
         let loaded = decode_world(&patched).unwrap();
         assert_eq!(loaded.state_digest(), world.state_digest());
@@ -291,9 +300,57 @@ mod tests {
         let bytes = encode_world(&world).unwrap();
         let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
         archive.chunks.remove("education");
+        archive.chunks.remove("urban");
+        archive.chunks.remove("guild");
         let patched = archive.encode_bytes().unwrap();
         let loaded = decode_world(&patched).unwrap();
         assert_eq!(loaded.education.agents.len(), 16);
+        assert_eq!(loaded.guild.traits.len(), 16);
         loaded.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn guild_expedition_save_reload_never_duplicates_loot_or_pay() {
+        let mut continuous = World::new(24, 42, MapSize::Classic).unwrap();
+        let (mx, my) = (
+            continuous.economy.markets[0].x,
+            continuous.economy.markets[0].y,
+        );
+        let gid = continuous
+            .guild
+            .found_guild(
+                &mut continuous.economy.markets[0],
+                500,
+                mx + 180.0,
+                my + 80.0,
+            )
+            .unwrap();
+        continuous.guild.recruit(gid, 0);
+        continuous.guild.recruit(gid, 1);
+        continuous.guild.craft_rations(
+            gid,
+            &mut continuous.economy.markets[0],
+            &mut continuous.economy.ledger,
+            10,
+        );
+        let pid = continuous.guild.form_party(gid, 0, 0).unwrap();
+        continuous.guild.join_party(gid, pid, 1);
+        continuous.guild.provision_and_depart(gid, pid);
+        for _ in 0..25 {
+            continuous.step(false);
+        }
+        let bytes = encode_world(&continuous).unwrap();
+        let mut resumed = decode_world(&bytes).unwrap();
+        for _ in 0..160 {
+            continuous.step(false);
+            resumed.step(false);
+        }
+        assert_eq!(continuous.state_digest(), resumed.state_digest());
+        assert_eq!(
+            continuous.guild.halls[0].completed_expeditions,
+            resumed.guild.halls[0].completed_expeditions
+        );
+        assert_eq!(resumed.guild.halls[0].completed_expeditions, 1);
+        resumed.check_invariants().unwrap();
     }
 }

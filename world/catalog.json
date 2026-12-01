@@ -15,7 +15,9 @@
     { "id": 11, "key": "meat", "name": "Meat", "weight": 2, "mint_value": 0, "nutrition": 55, "glyph": "site-glyphs-xianxia/shop-butcher.png", "fallback_color": "#c45b5b" },
     { "id": 12, "key": "spirit_herb", "name": "Spirit Herb", "weight": 1, "mint_value": 0, "nutrition": 15, "glyph": "terrain-flora-xianxia/spirit-herbs.png", "fallback_color": "#5ad2b8" },
     { "id": 13, "key": "spear", "name": "Spear", "weight": 3, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-hunter.png", "fallback_color": "#b89f74" },
-    { "id": 14, "key": "bow", "name": "Bow", "weight": 2, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-hunter.png", "fallback_color": "#a07c52" }
+    { "id": 14, "key": "bow", "name": "Bow", "weight": 2, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-hunter.png", "fallback_color": "#a07c52" },
+    { "id": 15, "key": "ration", "name": "Ration", "weight": 1, "mint_value": 0, "nutrition": 60, "glyph": "site-glyphs-xianxia/tavern.png", "fallback_color": "#d8b46c" },
+    { "id": 16, "key": "spirit_stone", "name": "Spirit Stone", "weight": 1, "mint_value": 50, "nutrition": 0, "glyph": "terrain-flora-xianxia/spirit-herbs.png", "fallback_color": "#6ce3f0" }
   ],
   "species": [
     { "id": 0, "key": "rabbit", "name": "Rabbit", "predator": false, "max_health": 30, "speed": 26.0, "meat_portions": 2, "glyph": "lod/dots/rabbit.png", "fallback_color": "#f0e8d5", "fallback_shape": "circle" },
@@ -63,7 +65,15 @@
     { "id": 12, "key": "butcher_carcass", "family": 1, "label": "Butchering Carcass", "pose": "gather", "color": "#c96262" },
     { "id": 13, "key": "craft_weapon", "family": 3, "label": "Crafting Weapon", "pose": "craft", "color": "#c8a368" },
     { "id": 14, "key": "study", "family": 4, "label": "Studying", "pose": "study", "color": "#9bb7e0" },
-    { "id": 15, "key": "teach", "family": 4, "label": "Teaching", "pose": "teach", "color": "#f2cf7e" }
+    { "id": 15, "key": "teach", "family": 4, "label": "Teaching", "pose": "teach", "color": "#f2cf7e" },
+    { "id": 16, "key": "build_shop", "family": 3, "label": "Building Shop", "pose": "build", "color": "#d9a566" },
+    { "id": 17, "key": "build_workshop", "family": 3, "label": "Building Workshop", "pose": "build", "color": "#c98b5b" },
+    { "id": 18, "key": "build_port", "family": 3, "label": "Building Port", "pose": "build", "color": "#6aa8c8" },
+    { "id": 19, "key": "join_guild", "family": 4, "label": "Joining Guild", "pose": "social", "color": "#e0b86b" },
+    { "id": 20, "key": "craft_ration", "family": 3, "label": "Crafting Rations", "pose": "craft", "color": "#d6b065" },
+    { "id": 21, "key": "join_expedition", "family": 5, "label": "Joining Expedition", "pose": "scout", "color": "#6fd6c2" },
+    { "id": 22, "key": "investigate", "family": 5, "label": "Investigating Site", "pose": "scout", "color": "#64e0d4" },
+    { "id": 23, "key": "return_guild", "family": 5, "label": "Returning to Guild", "pose": "carry", "color": "#87c7d9" }
   ],
   "rules": {
     "max_markets": 64,

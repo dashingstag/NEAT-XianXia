@@ -93,7 +93,7 @@ viewer/
 - `labs/path-network-lab` route integration tests (#103).
 - **Exit**: 5-seed multi-year soak with no extinction; teacher aspiration fixture passes.
 
-### M4 — Urban Economy, Governance, Infrastructure & Adventurer Guild (#60)
+### M4 — Urban Economy, Governance, Infrastructure & Adventurer Guild (#60) (Implemented)
 - Zoned districts, buildings, leases, municipal councils, town banks & loans.
 - Water-block reporting -> ports & ships; daytime road traffic census.
 - Adventurer Guild (#60): guild hall, roster, rations via `Ledger` reservations, expedition state machine, survey/retrieve contracts, saved in optional `guild.v1` chunk.

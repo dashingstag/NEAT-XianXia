@@ -84,6 +84,12 @@ def check(stream):
     wealth = send(stream, {"command": "get_wealth", "limit": 10})
     assert len(wealth["rows"]) > 0
 
+    guild = send(stream, {"command": "get_guild"})
+    assert guild["kind"] == "guild" and isinstance(guild["halls"], list)
+
+    urban = send(stream, {"command": "get_urban"})
+    assert urban["kind"] == "urban" and "buildings" in urban
+
     send(stream, {"command": "set_viewport", "min_x": 0.0, "min_y": 0.0, "max_x": 512.0, "max_y": 512.0, "limit": 64})
     culled = snapshot(stream)
     assert culled["tick"] == 30

@@ -1,0 +1,12 @@
+[package]
+name = "sim-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neat-core = { path = "../neat-core" }
+sim-catalog = { path = "../sim-catalog" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,282 @@
+//! Chunked, self-describing, zstd-compressed save container (`XXV2`).
+//!
+//! Each subsystem owns a named, versioned chunk (`meta.v1`, `catalog.v1`,
+//! `map.v1`, `agents.v1`, `economy.v1`, `ecology.v1`). Adding a new subsystem
+//! (e.g., `guild.v1`, `countries.v1`, `qi.v1`) adds an optional chunk instead
+//! of bumping the entire world format.
+use neat_core::{Genome, Innovations, Rng};
+use serde::{Deserialize, Serialize};
+use sim_catalog::Catalog;
+use sim_core::{
+    agents::Agents,
+    ecology::Ecology,
+    economy::Economy,
+    events::EventQueue,
+    map::{Exploration, WorldMap},
+    spatial::SpatialGrid,
+    Statistics, World,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+pub const MAGIC: &[u8; 4] = b"XXV2";
+pub const CONTAINER_VERSION: u16 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MetaChunkV1 {
+    seed: u64,
+    rng: Rng,
+    tick: u64,
+    stats: Statistics,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MapChunkV1 {
+    map: WorldMap,
+    explored: Exploration,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AgentsChunkV1 {
+    agents: Agents,
+    genomes: Vec<Genome>,
+    innovations: Innovations,
+}
+
+/// Low-level chunk container for reading/writing named versioned sections.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkArchive {
+    pub chunks: BTreeMap<String, (u16, Vec<u8>)>,
+}
+
+impl ChunkArchive {
+    pub fn insert_postcard<T: Serialize>(
+        &mut self,
+        name: &str,
+        version: u16,
+        value: &T,
+    ) -> Result<(), String> {
+        let bytes = postcard::to_allocvec(value).map_err(|e| format!("encode {name}: {e}"))?;
+        self.chunks.insert(name.to_string(), (version, bytes));
+        Ok(())
+    }
+
+    pub fn take_postcard<T: for<'de> Deserialize<'de>>(
+        &self,
+        name: &str,
+        expected_version: u16,
+    ) -> Result<Option<T>, String> {
+        let Some((ver, bytes)) = self.chunks.get(name) else {
+            return Ok(None);
+        };
+        if *ver != expected_version {
+            return Err(format!(
+                "chunk {name} version mismatch: got {ver}, expected {expected_version}"
+            ));
+        }
+        let val = postcard::from_bytes(bytes).map_err(|e| format!("decode {name}: {e}"))?;
+        Ok(Some(val))
+    }
+
+    pub fn encode_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(MAGIC);
+        raw.extend_from_slice(&CONTAINER_VERSION.to_le_bytes());
+        raw.extend_from_slice(&(self.chunks.len() as u16).to_le_bytes());
+        for (name, (ver, data)) in &self.chunks {
+            let nb = name.as_bytes();
+            raw.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            raw.extend_from_slice(nb);
+            raw.extend_from_slice(&ver.to_le_bytes());
+            raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            raw.extend_from_slice(data);
+        }
+        let mut encoder = zstd::Encoder::new(Vec::new(), 3).map_err(|e| e.to_string())?;
+        encoder.write_all(&raw).map_err(|e| e.to_string())?;
+        encoder.finish().map_err(|e| e.to_string())
+    }
+
+    pub fn decode_bytes(compressed: &[u8]) -> Result<Self, String> {
+        let mut decoder = zstd::Decoder::new(compressed).map_err(|e| format!("zstd open: {e}"))?;
+        let mut raw = Vec::new();
+        decoder
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("zstd decode: {e}"))?;
+        if raw.len() < 8 || &raw[0..4] != MAGIC {
+            return Err("invalid XXV2 checkpoint header".into());
+        }
+        let container_ver = u16::from_le_bytes([raw[4], raw[5]]);
+        if container_ver != CONTAINER_VERSION {
+            return Err(format!(
+                "unsupported XXV2 container version {container_ver}"
+            ));
+        }
+        let count = u16::from_le_bytes([raw[6], raw[7]]) as usize;
+        let mut pos = 8usize;
+        let mut chunks = BTreeMap::new();
+        for _ in 0..count {
+            if pos + 2 > raw.len() {
+                return Err("truncated chunk name length".into());
+            }
+            let name_len = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+            pos += 2;
+            if pos + name_len + 6 > raw.len() {
+                return Err("truncated chunk header".into());
+            }
+            let name = String::from_utf8(raw[pos..pos + name_len].to_vec())
+                .map_err(|e| format!("chunk name utf8: {e}"))?;
+            pos += name_len;
+            let ver = u16::from_le_bytes([raw[pos], raw[pos + 1]]);
+            pos += 2;
+            let data_len =
+                u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]) as usize;
+            pos += 4;
+            if pos + data_len > raw.len() {
+                return Err(format!("truncated chunk payload for {name}"));
+            }
+            chunks.insert(name, (ver, raw[pos..pos + data_len].to_vec()));
+            pos += data_len;
+        }
+        Ok(Self { chunks })
+    }
+}
+
+pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
+    let mut archive = ChunkArchive::default();
+    archive.insert_postcard(
+        "meta",
+        1,
+        &MetaChunkV1 {
+            seed: world.seed,
+            rng: world.rng,
+            tick: world.tick,
+            stats: world.stats.clone(),
+        },
+    )?;
+    archive.insert_postcard("catalog", 1, &world.catalog)?;
+    archive.insert_postcard(
+        "map",
+        1,
+        &MapChunkV1 {
+            map: world.map.clone(),
+            explored: world.explored.clone(),
+        },
+    )?;
+    archive.insert_postcard(
+        "agents",
+        1,
+        &AgentsChunkV1 {
+            agents: world.agents.clone(),
+            genomes: world.genomes.clone(),
+            innovations: world.innovations.clone(),
+        },
+    )?;
+    archive.insert_postcard("economy", 1, &world.economy)?;
+    archive.insert_postcard("ecology", 1, &world.ecology)?;
+    archive.encode_bytes()
+}
+
+pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
+    let archive = ChunkArchive::decode_bytes(bytes)?;
+    let meta: MetaChunkV1 = archive
+        .take_postcard("meta", 1)?
+        .ok_or("missing required meta chunk")?;
+    let catalog: Catalog = archive
+        .take_postcard("catalog", 1)?
+        .unwrap_or_else(Catalog::default_embedded);
+    catalog.validate()?;
+    let map_chunk: MapChunkV1 = archive
+        .take_postcard("map", 1)?
+        .ok_or("missing required map chunk")?;
+    let agents_chunk: AgentsChunkV1 = archive
+        .take_postcard("agents", 1)?
+        .ok_or("missing required agents chunk")?;
+    let economy: Economy = archive
+        .take_postcard("economy", 1)?
+        .ok_or("missing required economy chunk")?;
+    // Optional subsystem chunks fall back cleanly to Default when absent.
+    let ecology: Ecology = archive.take_postcard("ecology", 1)?.unwrap_or_default();
+
+    let mut world = World {
+        seed: meta.seed,
+        rng: meta.rng,
+        tick: meta.tick,
+        catalog,
+        map: map_chunk.map,
+        explored: map_chunk.explored,
+        spatial: SpatialGrid::default(),
+        agents: agents_chunk.agents,
+        genomes: agents_chunk.genomes,
+        innovations: agents_chunk.innovations,
+        brains: Vec::new(),
+        economy,
+        ecology,
+        stats: meta.stats,
+        events: EventQueue::default(),
+        watched_agent: Some(0),
+        last_decisions: BTreeMap::new(),
+    };
+    world.rebuild_brains();
+    world.rebuild_spatial();
+    world.check_invariants()?;
+    Ok(world)
+}
+
+pub fn save_world(world: &World, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("create save dir: {e}"))?;
+        }
+    }
+    let bytes = encode_world(world)?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, &bytes).map_err(|e| format!("write temp save: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("commit save: {e}"))
+}
+
+pub fn load_world(path: &Path) -> Result<World, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read save: {e}"))?;
+    decode_world(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::map::MapSize;
+
+    #[test]
+    fn save_load_replays_bit_for_bit() {
+        let mut continuous = World::new(64, 42, MapSize::Classic).unwrap();
+        for _ in 0..30 {
+            continuous.step(true);
+        }
+        let bytes = encode_world(&continuous).unwrap();
+        let mut resumed = decode_world(&bytes).unwrap();
+        for _ in 0..60 {
+            continuous.step(true);
+            resumed.step(true);
+        }
+        assert_eq!(continuous.state_digest(), resumed.state_digest());
+        resumed.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn unknown_future_chunks_are_ignored_cleanly() {
+        let world = World::new(16, 7, MapSize::Classic).unwrap();
+        let bytes = encode_world(&world).unwrap();
+        let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
+        archive
+            .chunks
+            .insert("qi".to_string(), (1, vec![1, 2, 3, 4]));
+        archive
+            .chunks
+            .insert("guild".to_string(), (1, vec![9, 8, 7]));
+        let patched = archive.encode_bytes().unwrap();
+        let loaded = decode_world(&patched).unwrap();
+        assert_eq!(loaded.state_digest(), world.state_digest());
+    }
+}

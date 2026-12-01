@@ -1,0 +1,790 @@
+//! NEAT Xianxia v2 authoritative simulation core.
+//!
+//! Architecture:
+//! - Owned subsystem tables (`WorldMap`, `Exploration`, `SpatialGrid`, `Agents`,
+//!   `Economy`/`Ledger`, `Ecology`, `EventQueue`).
+//! - Explicit deterministic tick phase pipeline.
+//! - Parallel Rayon Stage-1/Stage-2 NEAT evaluation over `&World`, followed by
+//!   ordered mutation through single-owner economy/ledger APIs.
+pub mod agents;
+pub mod decide;
+pub mod ecology;
+pub mod economy;
+pub mod events;
+pub mod map;
+pub mod spatial;
+
+use agents::{Agents, DecisionRecord};
+use decide::{decide_agent, Decision, FAMILY_COUNT};
+use ecology::Ecology;
+use economy::{Economy, GoodAccount, Market, ResourcePatch};
+use events::{EventQueue, SimEvent};
+use map::{Exploration, MapSize, WorldMap};
+use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sim_catalog::{ActionId, Catalog, GoodId};
+use spatial::SpatialGrid;
+use std::collections::BTreeMap;
+
+pub const DT: f32 = 0.1;
+pub const TICKS_PER_DAY: u64 = 3000;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Statistics {
+    pub deaths: u64,
+    pub births: u64,
+    pub shelters_built: u64,
+    pub settlements_founded: u64,
+    pub chunks_explored: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentInspection {
+    pub id: usize,
+    pub alive: bool,
+    pub x: f32,
+    pub y: f32,
+    pub health: f32,
+    pub hunger: f32,
+    pub energy: f32,
+    pub happiness: f32,
+    pub coins: u64,
+    pub food: u32,
+    pub cargo: u32,
+    pub cargo_good: String,
+    pub home: u32,
+    pub action_id: u16,
+    pub action_label: String,
+    pub target: u32,
+    pub meals: u32,
+    pub trades: u32,
+    pub gathers: u32,
+    pub genome_nodes: usize,
+    pub genome_genes: usize,
+    pub family_scores: Vec<(String, f32)>,
+    pub last_decision: Option<DecisionRecord>,
+}
+
+#[derive(Clone, Debug)]
+pub struct World {
+    pub seed: u64,
+    pub rng: Rng,
+    pub tick: u64,
+    pub catalog: Catalog,
+    pub map: WorldMap,
+    pub explored: Exploration,
+    pub spatial: SpatialGrid,
+    pub agents: Agents,
+    pub genomes: Vec<Genome>,
+    pub innovations: Innovations,
+    pub brains: Vec<Compiled>,
+    pub economy: Economy,
+    pub ecology: Ecology,
+    pub stats: Statistics,
+    pub events: EventQueue,
+    pub watched_agent: Option<usize>,
+    pub last_decisions: BTreeMap<usize, DecisionRecord>,
+}
+
+impl World {
+    pub fn new(agent_count: usize, seed: u64, size: MapSize) -> Result<Self, String> {
+        Self::new_with_catalog(agent_count, seed, size, Catalog::default_embedded())
+    }
+
+    pub fn new_with_catalog(
+        agent_count: usize,
+        seed: u64,
+        size: MapSize,
+        catalog: Catalog,
+    ) -> Result<Self, String> {
+        catalog.validate()?;
+        let mut rng = Rng(seed ^ 0xa5a5_1234_9876_5432);
+        let map = WorldMap::new(seed, size);
+        let mut explored = Exploration::default();
+        let mut economy = Economy::new(&catalog);
+        let mut innovations = Innovations::default();
+
+        // Seed 3 founding markets in the habitable homeland ring.
+        let cx = map.width() * 0.5;
+        let cy = map.height() * 0.5;
+        let names = ["Willow Crossing", "Jade Terrace", "Riverbend"];
+        for (idx, name) in names.iter().enumerate() {
+            let angle = (idx as f32) * (std::f32::consts::TAU / 3.0) + 0.4;
+            let mut mx = cx + angle.cos() * 340.0;
+            let mut my = cy + angle.sin() * 240.0;
+            if !map.is_buildable(mx, my) {
+                (mx, my) = (cx + (idx as f32 - 1.0) * 180.0, cy);
+            }
+            let (mx, my) = map.clamp_pos(mx, my);
+            let mut m = Market::new(
+                idx as u32,
+                (*name).to_string(),
+                mx,
+                my,
+                catalog.goods.len(),
+                2000,
+            );
+            m.stock[GoodId::BERRIES.0 as usize] = 120;
+            m.stock[GoodId::TIMBER.0 as usize] = 60;
+            m.stock[GoodId::STONE.0 as usize] = 40;
+            economy.ledger.initial[GoodId::BERRIES.0 as usize] += 120;
+            economy.ledger.initial[GoodId::TIMBER.0 as usize] += 60;
+            economy.ledger.initial[GoodId::STONE.0 as usize] += 40;
+            economy.ledger.coins_initial += 2000;
+            m.update_prices();
+            explored.mark_pos(&map, mx, my);
+            economy.markets.push(m);
+        }
+
+        // Seed resource patches across the map.
+        let patch_goods = [
+            (GoodId::BERRIES, 180u64, 0.45f64),
+            (GoodId::TIMBER, 240, 0.25),
+            (GoodId::STONE, 300, 0.0),
+            (GoodId::FISH, 160, 0.35),
+            (GoodId::COPPER_ORE, 200, 0.0),
+            (GoodId::IRON, 180, 0.0),
+            (GoodId::GOLD_ORE, 80, 0.0),
+        ];
+        let patch_count = (42.0 * size.side_scale()) as usize;
+        for pid in 0..patch_count {
+            let (good, cap, renewal) = patch_goods[pid % patch_goods.len()];
+            let mut px = map.width() * (0.12 + 0.76 * rng.unit());
+            let mut py = map.height() * (0.12 + 0.76 * rng.unit());
+            for _ in 0..10 {
+                if map.is_walkable(px, py) {
+                    break;
+                }
+                px = map.width() * (0.12 + 0.76 * rng.unit());
+                py = map.height() * (0.12 + 0.76 * rng.unit());
+            }
+            economy.ledger.initial[good.0 as usize] += cap;
+            economy.patches.push(ResourcePatch {
+                id: pid as u32,
+                good,
+                x: px,
+                y: py,
+                stock: cap,
+                capacity: cap,
+                renewal,
+                growth: 0.0,
+            });
+        }
+
+        // Seed agents around founding markets.
+        let mut agents = Agents::with_capacity(agent_count);
+        let mut genomes = Vec::with_capacity(agent_count);
+        let mut brains = Vec::with_capacity(agent_count);
+        for i in 0..agent_count {
+            let home = (i % economy.markets.len()) as u32;
+            let m = &economy.markets[home as usize];
+            let ax = (m.x + rng.signed() * 140.0).clamp(16.0, map.width() - 16.0);
+            let ay = (m.y + rng.signed() * 140.0).clamp(16.0, map.height() - 16.0);
+            let init_coins = 40u64;
+            let init_food = 2u32;
+            agents.push_spawn(ax, ay, home, init_coins, init_food);
+            economy.ledger.coins_initial += init_coins;
+            economy.ledger.initial[GoodId::BERRIES.0 as usize] += init_food as u64;
+            let g = Genome::minimal(
+                &SensorId::CORE_SENSORS,
+                FAMILY_COUNT as u16,
+                &mut innovations,
+                &mut rng,
+            );
+            let b = Compiled::compile(&g, FAMILY_COUNT as u16);
+            genomes.push(g);
+            brains.push(b);
+        }
+
+        let animal_count = (48.0 * size.side_scale()) as usize;
+        let ecology = Ecology::seed_initial(&map, &catalog, animal_count, &mut rng);
+
+        let mut world = Self {
+            seed,
+            rng,
+            tick: 0,
+            catalog,
+            map,
+            explored,
+            spatial: SpatialGrid::new(BASE_W_FALLBACK, BASE_H_FALLBACK),
+            agents,
+            genomes,
+            innovations,
+            brains,
+            economy,
+            ecology,
+            stats: Statistics::default(),
+            events: EventQueue::default(),
+            watched_agent: Some(0),
+            last_decisions: BTreeMap::new(),
+        };
+        world.rebuild_spatial();
+        Ok(world)
+    }
+
+    pub fn rebuild_brains(&mut self) {
+        self.brains = self
+            .genomes
+            .iter()
+            .map(|g| Compiled::compile(g, FAMILY_COUNT as u16))
+            .collect();
+    }
+
+    pub fn rebuild_spatial(&mut self) {
+        self.spatial = SpatialGrid::new(self.map.width(), self.map.height());
+        for (i, &alive) in self.agents.alive.iter().enumerate() {
+            if alive {
+                self.spatial
+                    .insert_agent(i as u32, self.agents.x[i], self.agents.y[i]);
+            }
+        }
+        for p in &self.economy.patches {
+            self.spatial.insert_patch(p.id, p.x, p.y);
+        }
+        for m in &self.economy.markets {
+            self.spatial.insert_market(m.id, m.x, m.y);
+        }
+        for a in &self.ecology.animals {
+            if a.alive {
+                self.spatial.insert_animal(a.id, a.x, a.y);
+            }
+        }
+    }
+
+    pub fn hour_of_day(&self) -> f32 {
+        ((self.tick % TICKS_PER_DAY) as f32 / TICKS_PER_DAY as f32) * 24.0
+    }
+
+    /// Authoritative deterministic tick with explicit ordered phases.
+    pub fn step(&mut self, parallel: bool) {
+        self.tick += 1;
+        self.phase_regen_and_vitals();
+        self.phase_spatial_sync();
+        let decisions = self.phase_parallel_decide(parallel);
+        self.phase_ordered_apply(decisions);
+        self.phase_movement_and_actions();
+        self.phase_resolve_events();
+        self.phase_economy_and_urban();
+        self.phase_ecology();
+    }
+
+    fn phase_regen_and_vitals(&mut self) {
+        for p in &mut self.economy.patches {
+            if p.stock >= p.capacity || p.renewal <= 0.0 {
+                continue;
+            }
+            p.growth += p.renewal * DT as f64;
+            if p.growth >= 1.0 {
+                let q = (p.growth as u64).min(p.capacity - p.stock);
+                p.stock += q;
+                p.growth -= q as f64;
+                self.economy.ledger.renewed[p.good.0 as usize] += q;
+            }
+        }
+
+        let a = &mut self.agents;
+        for i in 0..a.len() {
+            if !a.alive[i] {
+                continue;
+            }
+            a.age_ticks[i] = a.age_ticks[i].saturating_add(1);
+            a.hunger[i] = (a.hunger[i] + DT * 0.45).min(100.0);
+            if a.sleeping[i] {
+                a.energy[i] = (a.energy[i] + DT * 3.0).min(100.0);
+                if a.energy[i] >= 90.0 {
+                    a.sleeping[i] = false;
+                }
+            } else {
+                a.energy[i] = (a.energy[i] - DT * 0.14).max(0.0);
+            }
+
+            if a.hunger[i] > 50.0 && a.food[i] > 0 {
+                a.food[i] -= 1;
+                a.hunger[i] = (a.hunger[i] - 40.0).max(0.0);
+                a.energy[i] = (a.energy[i] + 15.0).min(100.0);
+                a.meals[i] += 1;
+                self.economy.ledger.consumed[GoodId::BERRIES.0 as usize] += 1;
+            }
+
+            if a.hunger[i] > 90.0 {
+                a.health[i] -= DT * 0.6;
+            }
+            if a.energy[i] <= 0.0 {
+                a.health[i] -= DT * 0.4;
+            }
+            if a.health[i] <= 0.0 {
+                a.health[i] = 0.0;
+                a.alive[i] = false;
+                a.sleeping[i] = false;
+                self.stats.deaths += 1;
+                self.events.push(SimEvent::AgentDied {
+                    agent: i as u32,
+                    tick: self.tick,
+                });
+            }
+        }
+    }
+
+    fn phase_spatial_sync(&mut self) {
+        self.spatial.clear_agents();
+        for (i, &alive) in self.agents.alive.iter().enumerate() {
+            if alive {
+                self.spatial
+                    .insert_agent(i as u32, self.agents.x[i], self.agents.y[i]);
+            }
+        }
+        self.spatial.clear_animals();
+        for a in &self.ecology.animals {
+            if a.alive {
+                self.spatial.insert_animal(a.id, a.x, a.y);
+            }
+        }
+    }
+
+    fn phase_parallel_decide(&self, parallel: bool) -> Vec<Decision> {
+        let stride = 10usize;
+        let start = (self.tick as usize) % stride;
+        let n = self.agents.len();
+        let count = n.saturating_sub(start).div_ceil(stride);
+        if parallel {
+            (0..count)
+                .into_par_iter()
+                .filter_map(|k| decide_agent(self, start + k * stride))
+                .collect()
+        } else {
+            (0..count)
+                .filter_map(|k| decide_agent(self, start + k * stride))
+                .collect()
+        }
+    }
+
+    fn phase_ordered_apply(&mut self, decisions: Vec<Decision>) {
+        for d in decisions {
+            let i = d.agent;
+            if !self.agents.alive[i] {
+                continue;
+            }
+            self.agents.action[i] = d.action;
+            self.agents.target[i] = d.target;
+            self.agents.last_decision_tick[i] = self.tick;
+            if self.watched_agent == Some(i) {
+                self.last_decisions.insert(i, d.to_record(self.tick, None));
+            }
+        }
+    }
+
+    fn phase_movement_and_actions(&mut self) {
+        let speed = 28.0f32 * DT;
+        let n = self.agents.len();
+        for i in 0..n {
+            if !self.agents.alive[i] {
+                continue;
+            }
+            let action = self.agents.action[i];
+            let target = self.agents.target[i];
+            let dest = self.resolve_destination(i, action, target);
+            if let Some((tx, ty)) = dest {
+                let dx = tx - self.agents.x[i];
+                let dy = ty - self.agents.y[i];
+                let dist = dx.hypot(dy);
+                if dist > 14.0 {
+                    let nx = self.agents.x[i] + (dx / dist) * speed.min(dist);
+                    let ny = self.agents.y[i] + (dy / dist) * speed.min(dist);
+                    let (cx, cy) = self.map.clamp_pos(nx, ny);
+                    if self.map.is_walkable(cx, cy) {
+                        self.agents.x[i] = cx;
+                        self.agents.y[i] = cy;
+                        if self.explored.mark_pos(&self.map, cx, cy) {
+                            self.stats.chunks_explored += 1;
+                            self.events.push(SimEvent::ChunkExplored {
+                                agent: i as u32,
+                                chunk: self.map.spec.chunk_of(cx, cy),
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
+            self.execute_arrived_action(i, action, target);
+        }
+    }
+
+    fn resolve_destination(&self, i: usize, action: ActionId, target: u32) -> Option<(f32, f32)> {
+        match action {
+            ActionId::FORAGE | ActionId::GATHER_RESOURCE => self
+                .economy
+                .patches
+                .get(target as usize)
+                .map(|p| (p.x, p.y)),
+            ActionId::REST
+            | ActionId::BUY_FOOD
+            | ActionId::DELIVER
+            | ActionId::TRADE_ROUTE
+            | ActionId::MINT_ORE
+            | ActionId::BUILD_SHELTER
+            | ActionId::SOCIALIZE => self
+                .economy
+                .markets
+                .get(target as usize)
+                .map(|m| (m.x, m.y)),
+            ActionId::EXPLORE_FRONTIER | ActionId::FOUND_CAMP => {
+                let home = self.agents.home[i] as usize;
+                let m = self.economy.markets.get(home)?;
+                let angle = ((i as f32) * 1.618_034) % std::f32::consts::TAU;
+                let (x, y) = self
+                    .map
+                    .clamp_pos(m.x + angle.cos() * 480.0, m.y + angle.sin() * 380.0);
+                Some((x, y))
+            }
+            _ => None,
+        }
+    }
+
+    fn execute_arrived_action(&mut self, i: usize, action: ActionId, target: u32) {
+        let outcome: Option<&str> = match action {
+            ActionId::REST => {
+                self.agents.sleeping[i] = true;
+                self.agents.energy[i] = (self.agents.energy[i] + 4.0).min(100.0);
+                Some("rested")
+            }
+            ActionId::FORAGE => {
+                if let Some(p) = self.economy.patches.get_mut(target as usize) {
+                    if p.stock > 0 {
+                        p.stock -= 1;
+                        self.agents.food[i] += 1;
+                        self.agents.gathers[i] += 1;
+                        self.economy.total_gathers += 1;
+                        Some("foraged")
+                    } else {
+                        Some("depleted")
+                    }
+                } else {
+                    Some("invalid_patch")
+                }
+            }
+            ActionId::BUY_FOOD => {
+                let good = GoodId::BERRIES;
+                if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                    let price = m.prices[good.0 as usize];
+                    if m.stock[good.0 as usize] > 0 && self.agents.coins[i] >= price {
+                        m.stock[good.0 as usize] -= 1;
+                        m.coins += price;
+                        m.sales_count += 1;
+                        m.revenue_total += price;
+                        self.agents.coins[i] -= price;
+                        self.agents.food[i] += 1;
+                        self.agents.trades[i] += 1;
+                        self.economy.total_trades += 1;
+                        self.events.push(SimEvent::SaleSettled {
+                            buyer: i as u32,
+                            market: target,
+                            good,
+                            quantity: 1,
+                            total_coins: price,
+                        });
+                        Some("purchased")
+                    } else {
+                        Some("out_of_stock")
+                    }
+                } else {
+                    Some("invalid_market")
+                }
+            }
+            ActionId::GATHER_RESOURCE => {
+                if self.agents.cargo[i] == 0 {
+                    if let Some(p) = self.economy.patches.get_mut(target as usize) {
+                        if p.stock > 0 {
+                            let take = p.stock.min(3);
+                            p.stock -= take;
+                            self.agents.cargo[i] = take as u32;
+                            self.agents.cargo_kind[i] = p.good;
+                            self.agents.gathers[i] += 1;
+                            self.economy.total_gathers += 1;
+                            Some("gathered")
+                        } else {
+                            Some("depleted")
+                        }
+                    } else {
+                        Some("invalid_patch")
+                    }
+                } else {
+                    Some("cargo_full")
+                }
+            }
+            ActionId::DELIVER => {
+                let qty = self.agents.cargo[i] as u64;
+                let good = self.agents.cargo_kind[i];
+                if qty > 0 {
+                    if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                        let unit_price = m.prices[good.0 as usize];
+                        let payout = (qty * unit_price).min(m.coins);
+                        m.stock[good.0 as usize] += qty;
+                        m.coins -= payout;
+                        self.agents.coins[i] += payout;
+                        self.agents.cargo[i] = 0;
+                        self.agents.trades[i] += 1;
+                        self.economy.total_trades += 1;
+                        Some("delivered")
+                    } else {
+                        Some("invalid_market")
+                    }
+                } else {
+                    Some("no_cargo")
+                }
+            }
+            ActionId::BUILD_SHELTER => {
+                if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                    if let Some(res_id) =
+                        self.economy
+                            .ledger
+                            .reserve_good(m, GoodId::TIMBER, 4, "build_shelter")
+                    {
+                        self.economy.ledger.commit_good_consumption(res_id, true);
+                        m.shelters += 1;
+                        m.homes += 1;
+                        self.stats.shelters_built += 1;
+                        Some("built_shelter")
+                    } else {
+                        Some("insufficient_timber")
+                    }
+                } else {
+                    Some("invalid_market")
+                }
+            }
+            ActionId::SOCIALIZE => {
+                self.agents.happiness[i] = (self.agents.happiness[i] + 0.05).min(1.0);
+                Some("socialized")
+            }
+            _ => None,
+        };
+
+        if self.watched_agent == Some(i) {
+            if let Some(rec) = self.last_decisions.get_mut(&i) {
+                if let Some(o) = outcome {
+                    rec.outcome = Some(o.to_string());
+                }
+            }
+        }
+    }
+
+    fn phase_resolve_events(&mut self) {
+        let mut drained = Vec::new();
+        for ev in self.events.drain() {
+            drained.push(ev);
+        }
+        for ev in drained {
+            if let SimEvent::AgentDied { agent, .. } = ev {
+                let idx = agent as usize;
+                // Estate returns to home market so coin conservation holds cleanly.
+                let coins = self.agents.coins[idx];
+                self.agents.coins[idx] = 0;
+                let home = self.agents.home[idx] as usize;
+                if let Some(m) = self.economy.markets.get_mut(home) {
+                    m.coins += coins;
+                }
+            }
+        }
+    }
+
+    fn phase_economy_and_urban(&mut self) {
+        if self.tick % 20 == 0 {
+            for m in &mut self.economy.markets {
+                m.update_prices();
+            }
+        }
+    }
+
+    fn phase_ecology(&mut self) {
+        self.ecology
+            .step(&self.map, &self.catalog, DT, &mut self.rng);
+    }
+
+    pub fn audit_goods(&self) -> Vec<GoodAccount> {
+        let mut agent_food_berries = 0u64;
+        let mut agent_cargo = vec![0u64; self.catalog.goods.len()];
+        for i in 0..self.agents.len() {
+            agent_food_berries += self.agents.food[i] as u64;
+            let k = self.agents.cargo_kind[i].0 as usize;
+            if k < agent_cargo.len() {
+                agent_cargo[k] += self.agents.cargo[i] as u64;
+            }
+        }
+        self.economy
+            .audit_goods(&self.catalog, agent_food_berries, &agent_cargo)
+    }
+
+    pub fn audit_coins(&self) -> i128 {
+        let agent_coins: u64 = self.agents.coins.iter().sum();
+        self.economy.audit_coins(agent_coins)
+    }
+
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let coin_err = self.audit_coins();
+        if coin_err != 0 {
+            return Err(format!("coin conservation error: {coin_err}"));
+        }
+        for acc in self.audit_goods() {
+            if acc.error != 0 {
+                return Err(format!(
+                    "good {} conservation error: {}",
+                    acc.product, acc.error
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn inspect_agent(&self, id: usize) -> Option<AgentInspection> {
+        if id >= self.agents.len() {
+            return None;
+        }
+        let a = &self.agents;
+        let action_id = a.action[id].0;
+        let action_label = self
+            .catalog
+            .action(a.action[id])
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| format!("Action {action_id}"));
+        let cargo_good = self
+            .catalog
+            .good(a.cargo_kind[id])
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| "None".into());
+        let preview = decide_agent(self, id);
+        let family_scores = preview
+            .map(|d| {
+                self.catalog
+                    .action_families
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, f)| {
+                        (
+                            f.name.clone(),
+                            d.family_scores.get(idx).copied().unwrap_or(0.0),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Some(AgentInspection {
+            id,
+            alive: a.alive[id],
+            x: a.x[id],
+            y: a.y[id],
+            health: a.health[id],
+            hunger: a.hunger[id],
+            energy: a.energy[id],
+            happiness: a.happiness[id],
+            coins: a.coins[id],
+            food: a.food[id],
+            cargo: a.cargo[id],
+            cargo_good,
+            home: a.home[id],
+            action_id,
+            action_label,
+            target: a.target[id],
+            meals: a.meals[id],
+            trades: a.trades[id],
+            gathers: a.gathers[id],
+            genome_nodes: self.genomes[id].nodes.len(),
+            genome_genes: self.genomes[id].genes.len(),
+            family_scores,
+            last_decision: self.last_decisions.get(&id).cloned(),
+        })
+    }
+
+    pub fn wealth_leaderboard(&self, limit: usize) -> Vec<(usize, u64, u32)> {
+        let mut rows: Vec<(usize, u64, u32)> = (0..self.agents.len())
+            .filter(|&i| self.agents.alive[i])
+            .map(|i| (i, self.agents.coins[i], self.agents.home[i]))
+            .collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows.truncate(limit);
+        rows
+    }
+
+    pub fn settlement_population(&self, market_id: u32) -> u32 {
+        (0..self.agents.len())
+            .filter(|&i| self.agents.alive[i] && self.agents.home[i] == market_id)
+            .count() as u32
+    }
+
+    /// Deterministic world digest for replay verification.
+    pub fn state_digest(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(&mut h, self.tick);
+        mix(&mut h, self.rng.0);
+        mix(&mut h, self.agents.len() as u64);
+        for i in 0..self.agents.len() {
+            mix(&mut h, self.agents.x[i].to_bits() as u64);
+            mix(&mut h, self.agents.y[i].to_bits() as u64);
+            mix(&mut h, self.agents.coins[i]);
+            mix(&mut h, self.agents.food[i] as u64);
+            mix(&mut h, self.agents.cargo[i] as u64);
+            mix(&mut h, self.agents.action[i].0 as u64);
+        }
+        for m in &self.economy.markets {
+            mix(&mut h, m.coins);
+            for &s in &m.stock {
+                mix(&mut h, s);
+            }
+        }
+        h
+    }
+}
+
+const BASE_W_FALLBACK: f32 = map::BASE_WIDTH;
+const BASE_H_FALLBACK: f32 = map::BASE_HEIGHT;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_and_serial_steps_are_bit_exact_and_conserved() {
+        let mut a = World::new(128, 42, MapSize::Classic).unwrap();
+        let mut b = World::new(128, 42, MapSize::Classic).unwrap();
+        for _ in 0..120 {
+            a.step(true);
+            b.step(false);
+        }
+        assert_eq!(a.state_digest(), b.state_digest());
+        a.check_invariants().unwrap();
+        assert!(a.economy.total_gathers > 0 || a.economy.total_trades > 0);
+    }
+
+    #[test]
+    fn ledger_reservations_are_idempotent_and_conserved() {
+        let mut w = World::new(32, 7, MapSize::Classic).unwrap();
+        let res_c = w
+            .economy
+            .ledger
+            .reserve_coins(&mut w.economy.markets[0], 250, "guild_escrow")
+            .unwrap();
+        w.check_invariants().unwrap();
+        assert!(w
+            .economy
+            .ledger
+            .release_reservation(res_c, &mut w.economy.markets));
+        assert!(!w
+            .economy
+            .ledger
+            .release_reservation(res_c, &mut w.economy.markets));
+        w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn frontier_x4_map_runs_cleanly_and_conserves_resources() {
+        let mut w = World::new(64, 99, MapSize::X4).unwrap();
+        for _ in 0..60 {
+            w.step(true);
+        }
+        w.check_invariants().unwrap();
+    }
+}

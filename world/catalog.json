@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "goods": [
+    { "id": 0, "key": "berries", "name": "Berries", "weight": 1, "mint_value": 0, "nutrition": 40, "glyph": "terrain-flora-xianxia/berries.png", "fallback_color": "#b84a62" },
+    { "id": 1, "key": "timber", "name": "Timber", "weight": 4, "mint_value": 0, "nutrition": 0, "glyph": "terrain-flora-xianxia/timber.png", "fallback_color": "#8c6239" },
+    { "id": 2, "key": "stone", "name": "Stone", "weight": 3, "mint_value": 0, "nutrition": 0, "glyph": "terrain-flora-xianxia/stone.png", "fallback_color": "#8d969e" },
+    { "id": 3, "key": "fish", "name": "Fish", "weight": 2, "mint_value": 0, "nutrition": 45, "glyph": "terrain-flora-xianxia/fish.png", "fallback_color": "#5aa0c8" },
+    { "id": 4, "key": "gold_ore", "name": "Gold Ore", "weight": 5, "mint_value": 100, "nutrition": 0, "glyph": "site-glyphs-xianxia/mine-gold.png", "fallback_color": "#e5c158" },
+    { "id": 5, "key": "silver_ore", "name": "Silver Ore", "weight": 4, "mint_value": 10, "nutrition": 0, "glyph": "lod/l2/mine-silver.png", "fallback_color": "#cfd6df" },
+    { "id": 6, "key": "copper_ore", "name": "Copper Ore", "weight": 3, "mint_value": 1, "nutrition": 0, "glyph": "lod/l2/mine-copper.png", "fallback_color": "#c97b4b" },
+    { "id": 7, "key": "iron", "name": "Iron", "weight": 4, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/mine-iron.png", "fallback_color": "#6f7782" },
+    { "id": 8, "key": "rice", "name": "Rice", "weight": 1, "mint_value": 0, "nutrition": 50, "glyph": "terrain-flora-xianxia/herbs.png", "fallback_color": "#dfd48c" },
+    { "id": 9, "key": "wood_axe", "name": "Wood Axe", "weight": 4, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-carpenter.png", "fallback_color": "#b88a5a" },
+    { "id": 10, "key": "pickaxe", "name": "Pickaxe", "weight": 5, "mint_value": 0, "nutrition": 0, "glyph": "site-glyphs-xianxia/workshop-blacksmith.png", "fallback_color": "#8f9aa6" },
+    { "id": 11, "key": "meat", "name": "Meat", "weight": 2, "mint_value": 0, "nutrition": 55, "glyph": "site-glyphs-xianxia/shop-butcher.png", "fallback_color": "#c45b5b" },
+    { "id": 12, "key": "spirit_herb", "name": "Spirit Herb", "weight": 1, "mint_value": 0, "nutrition": 15, "glyph": "terrain-flora-xianxia/spirit-herbs.png", "fallback_color": "#5ad2b8" }
+  ],
+  "species": [
+    { "id": 0, "key": "rabbit", "name": "Rabbit", "predator": false, "max_health": 30, "speed": 26.0, "meat_portions": 2, "glyph": "lod/dots/rabbit.png", "fallback_color": "#f0e8d5", "fallback_shape": "circle" },
+    { "id": 1, "key": "deer", "name": "Deer", "predator": false, "max_health": 65, "speed": 32.0, "meat_portions": 5, "glyph": "lod/dots/deer.png", "fallback_color": "#dcba80", "fallback_shape": "circle" },
+    { "id": 2, "key": "fox", "name": "Fox", "predator": true, "max_health": 50, "speed": 34.0, "meat_portions": 3, "glyph": "lod/dots/fox.png", "fallback_color": "#e09557", "fallback_shape": "triangle" },
+    { "id": 3, "key": "wolf", "name": "Wolf", "predator": true, "max_health": 90, "speed": 36.0, "meat_portions": 4, "glyph": "", "fallback_color": "#b3bfcb", "fallback_shape": "triangle" },
+    { "id": 4, "key": "pheasant", "name": "Pheasant", "predator": false, "max_health": 25, "speed": 28.0, "meat_portions": 2, "glyph": "lod/dots/pheasant.png", "fallback_color": "#d885a1", "fallback_shape": "circle" }
+  ],
+  "unknown_species_fallback": {
+    "name": "Unknown Beast",
+    "fallback_color": "#d066e0",
+    "fallback_shape": "diamond",
+    "glyph": "lod/dots/unknown-site.png"
+  },
+  "terrains": [
+    { "id": 0, "key": "water", "name": "Deep Water", "walkable": false, "buildable": false, "speed_mult": 0.0, "color": "#26465c" },
+    { "id": 1, "key": "rock", "name": "Mountain Rock", "walkable": true, "buildable": false, "speed_mult": 0.65, "color": "#6f7378" },
+    { "id": 2, "key": "marsh", "name": "Marsh", "walkable": true, "buildable": false, "speed_mult": 0.72, "color": "#486557" },
+    { "id": 3, "key": "forest", "name": "Forest", "walkable": true, "buildable": true, "speed_mult": 0.88, "color": "#386346" },
+    { "id": 4, "key": "fertile", "name": "Fertile Plain", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#648252" },
+    { "id": 5, "key": "grass", "name": "Grassland", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#53754a" },
+    { "id": 6, "key": "river", "name": "Shallow River", "walkable": true, "buildable": false, "speed_mult": 0.6, "color": "#3a7691" }
+  ],
+  "action_families": [
+    { "id": 0, "key": "survival", "name": "Survival" },
+    { "id": 1, "key": "gather", "name": "Gather" },
+    { "id": 2, "key": "trade", "name": "Trade" },
+    { "id": 3, "key": "build", "name": "Build" },
+    { "id": 4, "key": "social", "name": "Social" },
+    { "id": 5, "key": "explore", "name": "Explore" }
+  ],
+  "actions": [
+    { "id": 0, "key": "rest", "family": 0, "label": "Resting", "pose": "idle", "color": "#99c8d7" },
+    { "id": 1, "key": "forage", "family": 0, "label": "Foraging Food", "pose": "gather", "color": "#90c99a" },
+    { "id": 2, "key": "buy_food", "family": 0, "label": "Buying Food", "pose": "trade", "color": "#e5c985" },
+    { "id": 3, "key": "gather_resource", "family": 1, "label": "Gathering Resource", "pose": "gather", "color": "#7ec48a" },
+    { "id": 4, "key": "deliver", "family": 1, "label": "Delivering Cargo", "pose": "carry", "color": "#e2bb78" },
+    { "id": 5, "key": "trade_route", "family": 2, "label": "Trading", "pose": "trade", "color": "#f0c869" },
+    { "id": 6, "key": "mint_ore", "family": 2, "label": "Minting Ore", "pose": "craft", "color": "#f5d76e" },
+    { "id": 7, "key": "build_shelter", "family": 3, "label": "Building Shelter", "pose": "build", "color": "#df9c78" },
+    { "id": 8, "key": "found_camp", "family": 3, "label": "Founding Settlement", "pose": "build", "color": "#e88a68" },
+    { "id": 9, "key": "socialize", "family": 4, "label": "Socializing", "pose": "social", "color": "#cbb1de" },
+    { "id": 10, "key": "explore_frontier", "family": 5, "label": "Exploring Frontier", "pose": "scout", "color": "#76d4c4" }
+  ],
+  "rules": {
+    "max_markets": 64,
+    "settlement_tiers": [
+      { "tier": "camp", "name": "Camp", "min_population": 1, "min_homes": 0, "min_shops": 0, "min_workshops": 0 },
+      { "tier": "village", "name": "Village", "min_population": 12, "min_homes": 2, "min_shops": 1, "min_workshops": 0 },
+      { "tier": "town", "name": "Town", "min_population": 30, "min_homes": 3, "min_shops": 3, "min_workshops": 3 }
+    ],
+    "gazette_copper": 500,
+    "lease_review_copper": 100
+  }
+}

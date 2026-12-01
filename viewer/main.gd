@@ -1,0 +1,168 @@
+extends Control
+
+const SimClientScript = preload("res://net/sim_client.gd")
+const WorldStoreScript = preload("res://state/world_store.gd")
+const MapRendererScript = preload("res://render/map_renderer.gd")
+const InspectorPanelScript = preload("res://ui/inspector_panel.gd")
+const EconomyPanelScript = preload("res://ui/economy_panel.gd")
+
+## Thin composition root wiring SimClient -> WorldStore -> MapRenderer + UI panels.
+
+var client := SimClientScript.new()
+var store := WorldStoreScript.new()
+var map_view: Control
+var inspector: VBoxContainer
+var economy: VBoxContainer
+var status_label: Label
+var pause_btn: Button
+var paused := true
+var _inspect_timer := 0.0
+
+
+func _ready() -> void:
+	var root := VBoxContainer.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(root)
+
+	var bar := HBoxContainer.new()
+	root.add_child(bar)
+
+	var title := Label.new()
+	title.text = "XIANXIA v2 · MODULAR OBSERVATORY"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(title)
+
+	status_label = Label.new()
+	status_label.text = "Connecting..."
+	bar.add_child(status_label)
+
+	var controls := HBoxContainer.new()
+	root.add_child(controls)
+
+	pause_btn = Button.new()
+	pause_btn.text = "Run"
+	pause_btn.pressed.connect(func(): client.send_command({"command": "pause", "value": not paused}))
+	controls.add_child(pause_btn)
+
+	var step_btn := Button.new()
+	step_btn.text = "Step 1s"
+	step_btn.pressed.connect(func(): client.send_command({"command": "step", "ticks": 10}))
+	controls.add_child(step_btn)
+
+	var save_btn := Button.new()
+	save_btn.text = "Save"
+	save_btn.pressed.connect(func(): client.send_command({"command": "save"}))
+	controls.add_child(save_btn)
+
+	var load_btn := Button.new()
+	load_btn.text = "Load"
+	load_btn.pressed.connect(func(): client.send_command({"command": "load"}))
+	controls.add_child(load_btn)
+
+	var ledger_btn := Button.new()
+	ledger_btn.text = "Audit Ledger"
+	ledger_btn.pressed.connect(func(): client.send_command({"command": "get_ledger"}))
+	controls.add_child(ledger_btn)
+
+	var body := HSplitContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(body)
+
+	map_view = MapRendererScript.new()
+	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	map_view.bind_store(store)
+	map_view.agent_picked.connect(_on_agent_picked)
+	map_view.viewport_changed.connect(_on_viewport_changed)
+	body.add_child(map_view)
+
+	var tabs := TabContainer.new()
+	tabs.custom_minimum_size = Vector2(360, 0)
+	body.add_child(tabs)
+
+	inspector = InspectorPanelScript.new()
+	inspector.name = "Person"
+	tabs.add_child(inspector)
+
+	economy = EconomyPanelScript.new()
+	economy.name = "Economy"
+	tabs.add_child(economy)
+
+	client.connected_to_server.connect(_on_connected)
+	client.disconnected_from_server.connect(func(): status_label.text = "Disconnected")
+	client.catalog_received.connect(_on_catalog)
+	client.map_layers_received.connect(_on_map_layers)
+	client.frame_received.connect(_on_frame)
+	client.control_received.connect(_on_control)
+
+	var port_env := OS.get_environment("XIANXIA_PORT")
+	var port := int(port_env) if not port_env.is_empty() else 41234
+	client.connect_to("127.0.0.1", port)
+
+
+func _process(delta: float) -> void:
+	client.poll()
+	_inspect_timer += delta
+	if client.is_connected and _inspect_timer >= 0.4:
+		_inspect_timer = 0.0
+		client.send_command({"command": "inspect_agent", "id": store.selected_agent})
+
+
+func _on_connected() -> void:
+	status_label.text = "Connected"
+	client.send_command({"command": "map_layers", "terrain": true})
+	client.send_command({"command": "watch_agent", "id": store.selected_agent})
+	client.send_command({"command": "inspect_agent", "id": store.selected_agent})
+	client.send_command({"command": "get_ledger"})
+
+
+func _on_catalog(cat: Dictionary) -> void:
+	store.set_catalog(cat)
+	economy.render(store)
+
+
+func _on_map_layers(layers: Dictionary) -> void:
+	store.map_layers = layers
+	map_view.rebuild_terrain_texture()
+
+
+func _on_frame(frame: Dictionary) -> void:
+	store.frame = frame
+	paused = bool(frame.get("paused", true))
+	pause_btn.text = "Run" if paused else "Pause"
+	var meta: Dictionary = frame.get("meta", {})
+	status_label.text = "Tick %d · %d alive · %d trades" % [
+		int(frame.get("tick", 0)),
+		int(meta.get("alive_agents", 0)),
+		int(meta.get("total_trades", 0)),
+	]
+	map_view.queue_redraw()
+	economy.render(store)
+
+
+func _on_control(reply: Dictionary) -> void:
+	var kind := str(reply.get("kind", ""))
+	if kind == "inspect_agent" and reply.has("agent"):
+		store.inspection = reply["agent"]
+		inspector.render(store)
+	elif kind == "ledger":
+		store.ledger = reply
+		economy.render(store)
+
+
+func _on_agent_picked(agent_id: int) -> void:
+	store.selected_agent = agent_id
+	client.send_command({"command": "watch_agent", "id": agent_id})
+	client.send_command({"command": "inspect_agent", "id": agent_id})
+	map_view.queue_redraw()
+
+
+func _on_viewport_changed(rect: Rect2) -> void:
+	client.send_command({
+		"command": "set_viewport",
+		"min_x": rect.position.x,
+		"min_y": rect.position.y,
+		"max_x": rect.end.x,
+		"max_y": rect.end.y,
+		"limit": 4096,
+	})

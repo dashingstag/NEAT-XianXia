@@ -115,7 +115,10 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         },
     );
     s.set(SensorId::DREAD, dread);
-    s.set(SensorId::QI_PRESSURE, sample.qi);
+    s.set(
+        SensorId::QI_PRESSURE,
+        sample.qi.max(world.qi.qi_pressure_at(a.x[i], a.y[i])),
+    );
     s.set(
         SensorId::CONTINUITY,
         if a.action[i] != ActionId::REST {
@@ -162,6 +165,28 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         .unwrap_or((0.0, 0.0));
     s.set(SensorId::GUILD_JOBS_OPEN, open_jobs);
     s.set(SensorId::GUILD_RATIONS, guild_rations);
+    let country = world.countries.country_of(a.home[i]);
+    s.set(
+        SensorId::COUNTRY_MEMBER,
+        if country.is_some() { 1.0 } else { 0.0 },
+    );
+    let militia_call = country
+        .map(|cid| {
+            world
+                .countries
+                .militias
+                .iter()
+                .any(|m| m.country == cid && m.active)
+        })
+        .unwrap_or(false);
+    s.set(SensorId::MILITIA_CALL, if militia_call { 1.0 } else { 0.0 });
+    let insight = world
+        .qi
+        .agents
+        .get(i)
+        .map(|q| (q.insight / 100.0).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    s.set(SensorId::DAO_INSIGHT, insight);
     s
 }
 

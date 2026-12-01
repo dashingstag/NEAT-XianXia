@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use sim_catalog::Catalog;
 use sim_core::{
     agents::Agents,
+    countries::Countries,
     ecology::Ecology,
     economy::Economy,
     education::Education,
     events::EventQueue,
     guild::GuildSystem,
     map::{Exploration, WorldMap},
+    qi::QiSystem,
     spatial::SpatialGrid,
     urban::Urban,
     Statistics, World,
@@ -183,6 +185,8 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("education", 1, &world.education)?;
     archive.insert_postcard("urban", 1, &world.urban)?;
     archive.insert_postcard("guild", 1, &world.guild)?;
+    archive.insert_postcard("countries", 1, &world.countries)?;
+    archive.insert_postcard("qi", 1, &world.qi)?;
     archive.encode_bytes()
 }
 
@@ -211,6 +215,10 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let urban: Urban = archive.take_postcard("urban", 1)?.unwrap_or_default();
     let mut guild: GuildSystem = archive.take_postcard("guild", 1)?.unwrap_or_default();
     guild.ensure_traits(meta.seed, agents_chunk.agents.len());
+    // Legacy saves without `"countries"` migrate cleanly with all settlements independent (#62).
+    let countries: Countries = archive.take_postcard("countries", 1)?.unwrap_or_default();
+    let mut qi: QiSystem = archive.take_postcard("qi", 1)?.unwrap_or_default();
+    qi.ensure_len(agents_chunk.agents.len());
 
     let mut world = World {
         seed: meta.seed,
@@ -229,6 +237,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         education,
         urban,
         guild,
+        countries,
+        qi,
         stats: meta.stats,
         events: EventQueue::default(),
         watched_agent: Some(0),
@@ -285,10 +295,10 @@ mod tests {
         let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
         archive
             .chunks
-            .insert("qi".to_string(), (1, vec![1, 2, 3, 4]));
+            .insert("future_x".to_string(), (1, vec![1, 2, 3, 4]));
         archive
             .chunks
-            .insert("countries".to_string(), (1, vec![9, 8, 7]));
+            .insert("future_y".to_string(), (1, vec![9, 8, 7]));
         let patched = archive.encode_bytes().unwrap();
         let loaded = decode_world(&patched).unwrap();
         assert_eq!(loaded.state_digest(), world.state_digest());
@@ -296,16 +306,25 @@ mod tests {
 
     #[test]
     fn missing_optional_education_chunk_defaults_cleanly() {
-        let world = World::new(16, 13, MapSize::Classic).unwrap();
+        let mut world = World::new(16, 13, MapSize::Classic).unwrap();
+        // Simulate a pre-M5 legacy save where no countries existed yet (all coins still in markets).
+        for c in world.countries.list.drain(..) {
+            world.economy.markets[c.capital_market as usize].coins += c.treasury;
+        }
+        world.countries.membership.clear();
         let bytes = encode_world(&world).unwrap();
         let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
         archive.chunks.remove("education");
         archive.chunks.remove("urban");
         archive.chunks.remove("guild");
+        archive.chunks.remove("countries");
+        archive.chunks.remove("qi");
         let patched = archive.encode_bytes().unwrap();
         let loaded = decode_world(&patched).unwrap();
         assert_eq!(loaded.education.agents.len(), 16);
         assert_eq!(loaded.guild.traits.len(), 16);
+        assert!(loaded.countries.list.is_empty());
+        assert_eq!(loaded.qi.agents.len(), 16);
         loaded.check_invariants().unwrap();
     }
 

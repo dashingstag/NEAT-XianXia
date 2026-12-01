@@ -73,7 +73,12 @@
     { "id": 20, "key": "craft_ration", "family": 3, "label": "Crafting Rations", "pose": "craft", "color": "#d6b065" },
     { "id": 21, "key": "join_expedition", "family": 5, "label": "Joining Expedition", "pose": "scout", "color": "#6fd6c2" },
     { "id": 22, "key": "investigate", "family": 5, "label": "Investigating Site", "pose": "scout", "color": "#64e0d4" },
-    { "id": 23, "key": "return_guild", "family": 5, "label": "Returning to Guild", "pose": "carry", "color": "#87c7d9" }
+    { "id": 23, "key": "return_guild", "family": 5, "label": "Returning to Guild", "pose": "carry", "color": "#87c7d9" },
+    { "id": 24, "key": "cultivate", "family": 4, "label": "Cultivating Qi", "pose": "meditate", "color": "#6ce3f0" },
+    { "id": 25, "key": "experiment_dao", "family": 4, "label": "Experimenting Dao", "pose": "study", "color": "#8d9eff" },
+    { "id": 26, "key": "inscribe_scroll", "family": 3, "label": "Inscribing Scroll", "pose": "craft", "color": "#c9b3ff" },
+    { "id": 27, "key": "militia_escort", "family": 5, "label": "Militia Escort", "pose": "guard", "color": "#d97a66" },
+    { "id": 28, "key": "send_envoy", "family": 4, "label": "Sending Envoy", "pose": "social", "color": "#e8c47a" }
   ],
   "rules": {
     "max_markets": 64,

@@ -35,6 +35,9 @@ impl SensorId {
     pub const GUILD_MEMBER: Self = Self(23);
     pub const GUILD_JOBS_OPEN: Self = Self(24);
     pub const GUILD_RATIONS: Self = Self(25);
+    pub const COUNTRY_MEMBER: Self = Self(26);
+    pub const MILITIA_CALL: Self = Self(27);
+    pub const DAO_INSIGHT: Self = Self(28);
 
     pub const CORE_SENSORS: [Self; 16] = [
         Self::HUNGER,

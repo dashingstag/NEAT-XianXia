@@ -7,6 +7,7 @@
 //! - Parallel Rayon Stage-1/Stage-2 NEAT evaluation over `&World`, followed by
 //!   ordered mutation through single-owner economy/ledger APIs.
 pub mod agents;
+pub mod countries;
 pub mod decide;
 pub mod ecology;
 pub mod economy;
@@ -14,10 +15,12 @@ pub mod education;
 pub mod events;
 pub mod guild;
 pub mod map;
+pub mod qi;
 pub mod spatial;
 pub mod urban;
 
 use agents::{Agents, DecisionRecord};
+use countries::Countries;
 use decide::{decide_agent, Decision, FAMILY_COUNT};
 use ecology::Ecology;
 use economy::{Economy, GoodAccount, Market, ResourcePatch};
@@ -26,6 +29,7 @@ use events::{EventQueue, SimEvent};
 use guild::GuildSystem;
 use map::{Exploration, MapSize, WorldMap};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
+use qi::QiSystem;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sim_catalog::{ActionId, Catalog, GoodId};
@@ -90,6 +94,8 @@ pub struct World {
     pub education: Education,
     pub urban: Urban,
     pub guild: GuildSystem,
+    pub countries: Countries,
+    pub qi: QiSystem,
     pub stats: Statistics,
     pub events: EventQueue,
     pub watched_agent: Option<usize>,
@@ -213,6 +219,9 @@ impl World {
         let urban = Urban::default();
         let mut guild = GuildSystem::default();
         guild.ensure_traits(seed, agent_count);
+        let mut countries = Countries::default();
+        countries.seed_two_founding_countries(&mut economy.markets);
+        let qi = QiSystem::seed_for_world(seed, &map, agent_count);
 
         let mut world = Self {
             seed,
@@ -231,6 +240,8 @@ impl World {
             education,
             urban,
             guild,
+            countries,
+            qi,
             stats: Statistics::default(),
             events: EventQueue::default(),
             watched_agent: Some(0),
@@ -887,6 +898,9 @@ impl World {
             &self.agents.alive,
             DT,
         );
+        self.countries
+            .step_militias(&mut self.agents.coins, &mut self.economy.ledger);
+        self.qi.step_veins(DT);
     }
 
     fn phase_ecology(&mut self) {
@@ -932,13 +946,19 @@ impl World {
                 agent_cargo[idx] += self.guild.total_goods(good);
             }
         }
+        let ration_idx = GoodId::RATION.0 as usize;
+        if ration_idx < agent_cargo.len() {
+            agent_cargo[ration_idx] += self.countries.total_militia_rations();
+        }
         self.economy
             .audit_goods(&self.catalog, agent_food_berries, &agent_cargo)
     }
 
     pub fn audit_coins(&self) -> i128 {
         let agent_coins: u64 = self.agents.coins.iter().sum();
-        let extra_coins = self.urban.total_bank_coins() + self.guild.total_treasury_coins();
+        let extra_coins = self.urban.total_bank_coins()
+            + self.guild.total_treasury_coins()
+            + self.countries.total_treasury_coins();
         self.economy.audit_coins(agent_coins + extra_coins)
     }
 
@@ -1060,6 +1080,10 @@ impl World {
         mix(&mut h, self.urban.total_bank_coins());
         mix(&mut h, self.guild.halls.len() as u64);
         mix(&mut h, self.guild.total_treasury_coins());
+        mix(&mut h, self.countries.list.len() as u64);
+        mix(&mut h, self.countries.membership.len() as u64);
+        mix(&mut h, self.countries.total_treasury_coins());
+        mix(&mut h, self.qi.rumours_shared);
         for m in &self.economy.markets {
             mix(&mut h, m.coins);
             for &s in &m.stock {
@@ -1276,6 +1300,139 @@ mod tests {
         assert!(w.guild.halls[gid as usize].contracts[1]
             .claimed_by_party
             .is_none());
+        w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m5_countries_two_founding_proposals_treaties_and_militia() {
+        use crate::countries::{CountryId, MilitiaDuty, ProposalKind, TreatyKind};
+
+        let mut w = World::new(36, 42, MapSize::Classic).unwrap();
+        // Default new game starts with 2 founding countries and market 2 independent.
+        assert_eq!(w.countries.list.len(), 2);
+        assert_eq!(w.countries.country_of(0), Some(CountryId(0)));
+        assert_eq!(w.countries.country_of(1), Some(CountryId(1)));
+        assert_eq!(w.countries.country_of(2), None);
+        w.check_invariants().unwrap();
+
+        // Cooperation before membership (ferry + shipments).
+        w.countries.record_cooperation(0, 2, true, true);
+        w.countries.record_cooperation(1, 2, false, true);
+
+        // Two competing accession offers for settlement 2; first resolves, second must be rejected on revalidation.
+        let p_a = w.countries.propose(
+            ProposalKind::Accession,
+            0,
+            2,
+            Some(CountryId(0)),
+            "",
+            300,
+            vec![0, 2],
+            100,
+        );
+        let p_b = w.countries.propose(
+            ProposalKind::Accession,
+            1,
+            2,
+            Some(CountryId(1)),
+            "",
+            250,
+            vec![1, 2],
+            100,
+        );
+        w.countries.cast_vote(p_a, 0, true);
+        w.countries.cast_vote(p_a, 2, true);
+        w.countries.cast_vote(p_b, 1, true);
+        w.countries.cast_vote(p_b, 2, true);
+        assert!(w.countries.resolve_proposal(p_a, 10));
+        assert!(
+            !w.countries.resolve_proposal(p_b, 11),
+            "competing accession must fail revalidation once already a member"
+        );
+        assert_eq!(w.countries.country_of(2), Some(CountryId(0)));
+
+        // Voluntary withdrawal returns settlement 2 to independence.
+        let p_w = w.countries.propose(
+            ProposalKind::Withdraw,
+            2,
+            2,
+            Some(CountryId(0)),
+            "",
+            0,
+            vec![2],
+            100,
+        );
+        w.countries.cast_vote(p_w, 2, true);
+        assert!(w.countries.resolve_proposal(p_w, 12));
+        assert_eq!(w.countries.country_of(2), None);
+
+        // Failed founding vote (one no vote), then successful 3rd country charter.
+        let p_fail = w.countries.propose(
+            ProposalKind::FoundCountry,
+            2,
+            2,
+            None,
+            "Failed Pact",
+            200,
+            vec![2],
+            100,
+        );
+        w.countries.cast_vote(p_fail, 2, false);
+        assert!(!w.countries.resolve_proposal(p_fail, 13));
+
+        let p_ok = w.countries.propose(
+            ProposalKind::FoundCountry,
+            2,
+            2,
+            None,
+            "Riverbend Free Charter",
+            200,
+            vec![2],
+            100,
+        );
+        w.countries.cast_vote(p_ok, 2, true);
+        assert!(w.countries.resolve_proposal(p_ok, 14));
+        assert_eq!(w.countries.list.len(), 3);
+        assert_eq!(w.countries.country_of(2), Some(CountryId(2)));
+
+        // Pairwise treaty & conserved volunteer militia call-up + disband.
+        assert!(w
+            .countries
+            .sign_treaty(CountryId(0), CountryId(1), TreatyKind::TradeAccess, 15));
+        assert!(w.countries.mobilize_militia(
+            CountryId(0),
+            MilitiaDuty::GuardCrossing,
+            vec![0, 1, 2],
+            20,
+            5,
+            &mut w.economy.markets[0],
+            &mut w.economy.ledger,
+        ));
+        w.check_invariants().unwrap();
+        for _ in 0..8 {
+            w.step(false);
+        }
+        assert!(!w.countries.militias[0].active);
+        w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m5_qi_veins_dao_discovery_scrolls_and_nudge() {
+        let mut w = World::new(16, 77, MapSize::Classic).unwrap();
+        assert_eq!(w.qi.veins.len(), 6);
+        assert_eq!(w.qi.dao_table.len(), 6);
+        assert!(w.qi.nudge_agent_to_vein(0, 0));
+
+        // Absorb conserved Qi from vein 0 -> reach QiCondensation -> discover Dao technique -> inscribe scroll.
+        let drawn = w.qi.cultivate_at_vein(0, 0, 40.0);
+        assert!(drawn >= 30.0);
+        assert_eq!(w.qi.agents[0].realm, crate::qi::Realm::QiCondensation);
+        let tid =
+            w.qi.experiment_dao(0)
+                .expect("expected technique discovery");
+        assert!(w.qi.inscribe_scroll(0, tid));
+        assert_eq!(w.qi.dao_table[tid as usize].scroll_count, 1);
+        assert!(w.qi.rumours_shared >= 1);
         w.check_invariants().unwrap();
     }
 }

@@ -75,6 +75,11 @@ impl ActionId {
     pub const JOIN_EXPEDITION: Self = Self(21);
     pub const INVESTIGATE: Self = Self(22);
     pub const RETURN_GUILD: Self = Self(23);
+    pub const CULTIVATE: Self = Self(24);
+    pub const EXPERIMENT_DAO: Self = Self(25);
+    pub const INSCRIBE_SCROLL: Self = Self(26);
+    pub const MILITIA_ESCORT: Self = Self(27);
+    pub const SEND_ENVOY: Self = Self(28);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

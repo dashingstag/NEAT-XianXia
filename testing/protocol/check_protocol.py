@@ -90,6 +90,12 @@ def check(stream):
     urban = send(stream, {"command": "get_urban"})
     assert urban["kind"] == "urban" and "buildings" in urban
 
+    countries = send(stream, {"command": "get_countries"})
+    assert countries["kind"] == "countries" and len(countries["countries"]) == 2
+
+    dao = send(stream, {"command": "get_dao_table"})
+    assert dao["kind"] == "dao_table" and isinstance(dao["techniques"], list)
+
     send(stream, {"command": "set_viewport", "min_x": 0.0, "min_y": 0.0, "max_x": 512.0, "max_y": 512.0, "limit": 64})
     culled = snapshot(stream)
     assert culled["tick"] == 30

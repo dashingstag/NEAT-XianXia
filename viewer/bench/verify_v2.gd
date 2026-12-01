@@ -10,6 +10,8 @@ const MapRendererScript = preload("res://render/map_renderer.gd")
 const InspectorPanelScript = preload("res://ui/inspector_panel.gd")
 const EconomyPanelScript = preload("res://ui/economy_panel.gd")
 const GuildPanelScript = preload("res://ui/guild_panel.gd")
+const CountriesPanelScript = preload("res://ui/countries_panel.gd")
+const DaoPanelScript = preload("res://ui/dao_panel.gd")
 
 ## Headless viewer verification:
 ## - Compilation of every production script shipped in the interactive game
@@ -72,6 +74,28 @@ func _initialize() -> void:
 		push_error("XNV2 decode failed for u16 action ID")
 		quit(1)
 		return
+
+	# Exercise M4-M5 panels headlessly against representative payloads.
+	store.guild = {"halls": [{"id": 0, "market": 0, "treasury": 500, "rations": 10, "roster": [0, 1], "contracts": [{"id": 0}], "parties": [{"id": 0, "state": "Traveling", "members": [0, 1], "rations_carried": 4}], "completed_expeditions": 1}]}
+	store.urban = {"buildings": 5, "banks": 1, "ports": 1, "road_cells": 3, "councils": [{"market": 0, "promoted_tier": "town", "members": [0, 1], "tax_bps": 250}]}
+	store.countries = {"countries": [{"id": 0, "name": "Azure River State", "capital_market": 0, "treasury": 300, "charter": {"dues_bps": 300}}], "membership": {"0": 0}, "treaties": [], "militias": []}
+	store.dao_table = {"dev": true, "techniques": [{"id": 0, "name": "Wood Breath Sutra", "element": "Wood", "required_qi": 25.0, "potency": 1.2, "scroll_count": 1, "discovered_by": 0}], "veins": [{"id": 0, "x": 100.0, "y": 100.0, "qi_pool": 300.0, "max_pool": 400.0, "regen_rate": 0.5}]}
+	var gp: VBoxContainer = GuildPanelScript.new()
+	gp._ready()
+	gp.render(store)
+	var cp: VBoxContainer = CountriesPanelScript.new()
+	cp._ready()
+	cp.render(store)
+	var dp: VBoxContainer = DaoPanelScript.new()
+	dp._ready()
+	dp.render(store)
+	if str(store.country_for_market(0).get("name", "")) != "Azure River State":
+		push_error("country_for_market failed to resolve country membership")
+		quit(1)
+		return
+	gp.free()
+	cp.free()
+	dp.free()
 
 	print(JSON.stringify({"viewer_v2": "passed", "tier_summary": tier_text}))
 	quit(0)

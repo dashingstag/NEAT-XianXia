@@ -152,18 +152,33 @@ func _draw() -> void:
 		else:
 			draw_circle(pos, r * 0.65, Color.html(str(gdef.get("fallback_color", "#7ec48a"))))
 
-	# Markets / settlements.
+	# Markets / settlements (with political country ring when member of a country #62).
 	var market_tex := _tex("site-glyphs-xianxia/market.png")
 	for m in meta.get("markets", []):
 		var pos := world_to_screen(Vector2(float(m["x"]), float(m["y"])))
 		var r := clampf(22.0 * zoom, 8.0, 28.0)
+		var mid := int(m.get("id", -1))
+		var country: Dictionary = store.country_for_market(mid)
+		var tag := str(m.get("tier_name", ""))
+		if not country.is_empty():
+			var c_col: Color = store.country_color(int(country.get("id", 0)))
+			draw_arc(pos, r + 4.0, 0.0, TAU, 24, c_col, 2.5)
+			tag = "%s · %s" % [tag, str(country.get("name", ""))]
 		if market_tex != null:
 			draw_texture_rect(market_tex, Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), false)
 		else:
 			draw_rect(Rect2(pos - Vector2(r * 0.6, r * 0.6), Vector2(r * 1.2, r * 1.2)), Color.html("#e5c985"), true)
-		draw_string(ThemeDB.fallback_font, pos + Vector2(-30, -r - 4),
-			"%s (%s)" % [str(m.get("name", "")), str(m.get("tier_name", ""))],
+		draw_string(ThemeDB.fallback_font, pos + Vector2(-30, -r - 6),
+			"%s (%s)" % [str(m.get("name", "")), tag],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.93, 0.86))
+
+	# Dev-mode Qi veins overlay when present.
+	var dao_data: Dictionary = store.dao_table
+	if bool(dao_data.get("dev", false)):
+		for v in dao_data.get("veins", []):
+			var vpos := world_to_screen(Vector2(float(v.get("x", 0.0)), float(v.get("y", 0.0))))
+			var vr := clampf(16.0 * zoom, 5.0, 22.0)
+			draw_arc(vpos, vr, 0.0, TAU, 20, Color(0.42, 0.89, 0.94, 0.75), 2.0)
 
 	# Wildlife (catalog species + explicit procedural fallback #100).
 	for an in store.frame.get("animals", []):

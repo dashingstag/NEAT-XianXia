@@ -246,7 +246,7 @@ def reload_check(run):
 
         # Happy path: reload reaches generation 2 on a fresh port.
         (child_run / "reload-request").write_text(str(time.time()))
-        gen2 = await_generation(run, 2)
+        gen2 = await_generation(child_run, 2)
         assert gen2["port"] != gen1["port"], "generation 2 must use a fresh port"
         assert not (child_run / "reload-error").exists(), "unexpected reload-error on happy path"
         with connect(gen2["port"]):

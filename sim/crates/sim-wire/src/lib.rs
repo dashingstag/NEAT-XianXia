@@ -85,6 +85,8 @@ pub enum ClientCommand {
     },
     GetGuild,
     GetUrban,
+    GetCountries,
+    GetDaoTable,
 }
 
 fn default_true() -> bool {

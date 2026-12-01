@@ -99,7 +99,7 @@ viewer/
 - Adventurer Guild (#60): guild hall, roster, rations via `Ledger` reservations, expedition state machine, survey/retrieve contracts, saved in optional `guild.v1` chunk.
 - **Exit**: First town promotes from catalog rules across seeds; guild completes and settles an expedition with balanced ledger.
 
-### M5 — Countries & Diplomacy (#62) + Qi Layer & Cultivation
+### M5 — Countries & Diplomacy (#62) + Qi Layer & Cultivation (Implemented)
 - Countries (#62): `CountryId`, council proposals/votes, pairwise treaties, militia orders via `Ledger` reservations, saved in `countries.v1`.
 - Qi Layer & Cultivation: conserved qi veins, spirit beast awakening, hidden per-seed Dao discovery table, experimentation/scrolls/rumours, player nudges, and `--dev` Dao Table RPC panel, saved in `qi.v1`.
 - **Exit**: Multi-seed soak reaches country accession/treaty and post-guild technique discovery.

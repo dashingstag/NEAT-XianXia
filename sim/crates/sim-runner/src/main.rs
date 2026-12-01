@@ -528,5 +528,40 @@ fn handle_command(
             "ports": world.urban.ships.len(),
             "road_cells": world.urban.road_cells.len(),
         })),
+        ClientCommand::GetCountries => encode_control(&json!({
+            "ok": true,
+            "kind": "countries",
+            "countries": world.countries.list,
+            "membership": world.countries.membership,
+            "treaties": world.countries.treaties,
+            "militias": world.countries.militias,
+        })),
+        ClientCommand::GetDaoTable => {
+            let dev_mode =
+                std::env::args().any(|a| a == "--dev") || std::env::var("XIANXIA_DEV").is_ok();
+            if dev_mode {
+                encode_control(&json!({
+                    "ok": true,
+                    "kind": "dao_table",
+                    "dev": true,
+                    "veins": world.qi.veins,
+                    "techniques": world.qi.dao_table,
+                }))
+            } else {
+                let discovered: Vec<_> = world
+                    .qi
+                    .dao_table
+                    .iter()
+                    .filter(|t| t.discovered_by.is_some())
+                    .collect();
+                encode_control(&json!({
+                    "ok": true,
+                    "kind": "dao_table",
+                    "dev": false,
+                    "discovered_count": discovered.len(),
+                    "techniques": discovered,
+                }))
+            }
+        }
     }
 }

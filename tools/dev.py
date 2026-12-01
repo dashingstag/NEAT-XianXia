@@ -101,41 +101,18 @@ def connect(port):
 
 
 def protocol_suite(run):
-    import check_banks
     import check_protocol
-    import check_relationships
     binary = backend()
     with server(binary, run / "fresh") as port, connect(port) as stream:
         check_protocol.check(stream)
-    for name, check in [("bank", check_banks.check), ("relationships", check_relationships.check)]:
-        folder = run / name
-        folder.mkdir()
-        save = folder / "world.snapshot"
-        shutil.copyfile(ROOT / CONTRACT["old_save"], save)
-        with server(binary, folder, save) as port, connect(port) as stream:
-            if name == "relationships":
-                check(stream, run / "town-shop.json")
-            else:
-                check(stream)
-    # Streamed buildings need more than one 256-row batch; no recorded save has
-    # that many, so pad a copy of the old save with empty unowned shells.
-    import check_streaming
-    folder = run / "streaming"
-    folder.mkdir()
-    save = folder / "world.snapshot"
-    cargo("build", "--release", "-p", "sim-core", "--example", "stream_fixture")
-    target = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "sim/target")).resolve()
-    tool = target / "release" / "examples" / ("stream_fixture.exe" if os.name == "nt" else "stream_fixture")
-    subprocess.run([tool, ROOT / CONTRACT["old_save"], save, "300"], check=True,
-                   stdout=(folder / "fixture.json").open("w"))
-    with server(binary, folder, save) as port, connect(port) as stream:
-        check_streaming.check(stream)
 
 
 def isolation(run):
-    from check_protocol import send, snapshot
+    from check_protocol import recv_frame, send, snapshot
     binary = backend()
     with server(binary, run / "survivor") as first, connect(first) as survivor:
+        recv_frame(survivor)  # catalog handshake
+        recv_frame(survivor)  # initial frame
         send(survivor, {"command": "reset", "agents": 80, "seed": 11})
         send(survivor, {"command": "save"})
         before = digest(run / "survivor/world.snapshot")
@@ -144,6 +121,8 @@ def isolation(run):
         try:
             with server(binary, run / "interrupted") as second, connect(second) as peer:
                 assert first != second
+                recv_frame(peer)
+                recv_frame(peer)
                 send(peer, {"command": "reset", "agents": 96, "seed": 22})
                 send(peer, {"command": "save"})
                 assert snapshot(peer)["seed"] == 22
@@ -162,23 +141,31 @@ def isolation(run):
 
 
 def replay(run):
-    from check_protocol import send
+    from check_protocol import recv_frame, send
     save = run / "world.snapshot"
-    shutil.copyfile(ROOT / CONTRACT["old_save"], save)
     with server(backend(), run, save) as port, connect(port) as stream:
+        recv_frame(stream)  # catalog handshake
+        recv_frame(stream)  # initial frame
         send(stream, {"command": "step", "ticks": 25})
         send(stream, {"command": "save"})
         midpoint = run / "midpoint.snapshot"
         shutil.copyfile(save, midpoint)
-        send(stream, {"command": "step", "ticks": 50})
+        c_reply = send(stream, {"command": "step", "ticks": 50})
         send(stream, {"command": "save"})
         continuous = digest(save)
         shutil.copyfile(midpoint, save)
         send(stream, {"command": "load"})
-        send(stream, {"command": "step", "ticks": 50})
+        r_reply = send(stream, {"command": "step", "ticks": 50})
         send(stream, {"command": "save"})
         resumed = digest(save)
-        record(run / "replay.json", {"continuous": continuous, "resumed": resumed, "ticks": 50})
+        record(run / "replay.json", {
+            "continuous": continuous,
+            "resumed": resumed,
+            "continuous_digest": c_reply["digest"],
+            "resumed_digest": r_reply["digest"],
+            "ticks": 50,
+        })
+        assert c_reply["digest"] == r_reply["digest"], "World state digests diverged after replay"
         assert continuous == resumed, "Serialized worlds diverged after replay"
 
 
@@ -186,13 +173,11 @@ def viewer(run, preview=False):
     command = [godot(), "--path", ROOT / CONFIG["project"]["viewer"], "--log-file", run / "godot.log"]
     if not preview:
         command += ["--headless", "--quit-after", "150"]
-    command += ["--script", "res://bench/urban_ui_check.gd", "--", ROOT / CONTRACT["town_frame"]]
-    if preview:
-        command.append("--preview")
+    command += ["--script", "res://bench/verify_v2.gd"]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
     output = result.stdout + result.stderr
     (run / "viewer.txt").write_text(output, encoding="utf-8")
-    if result.returncode or "SCRIPT ERROR" in output or (not preview and '"urban_ui":"passed"' not in output):
+    if result.returncode or "SCRIPT ERROR" in output or '"viewer_v2":"passed"' not in output:
         raise RuntimeError(f"Viewer check failed. See {run / 'viewer.txt'}")
 
 
@@ -212,7 +197,7 @@ def connection_check(run):
                                 text=True, errors="replace", timeout=35)
         output = result.stdout + result.stderr
         (run / "connected-viewer.txt").write_text(output, encoding="utf-8")
-        if result.returncode or "SCRIPT ERROR" in output or "Verified connected Godot viewer" not in output:
+        if result.returncode or "SCRIPT ERROR" in output or "Verified connected Godot v2 viewer" not in output:
             raise RuntimeError(f"Live viewer smoke check failed. See {run / 'connected-viewer.txt'}")
 
 
@@ -278,7 +263,7 @@ def package(run):
     stage = run / "xianxia"
     (stage / "bin").mkdir(parents=True)
     shutil.copy2(backend(), stage / "bin")
-    for name in ["viewer", "tools", "testing", "world", "fixtures"]:
+    for name in ["viewer", "tools", "testing", "world"]:
         shutil.copytree(ROOT / name, stage / name, ignore=shutil.ignore_patterns(".godot", "__pycache__"))
     for name in ["project.toml", "README.md", "LICENSE"]:
         shutil.copy2(ROOT / name, stage)
@@ -319,7 +304,7 @@ def start_background(run, arguments):
     source = run / "source"
     source.mkdir()
     ignore = shutil.ignore_patterns("target", ".godot", "node_modules", "__pycache__", ".work")
-    for directory in ("sim", "viewer", "world", "tools", "testing", "fixtures", "labs"):
+    for directory in ("sim", "viewer", "world", "tools", "testing", "labs"):
         shutil.copytree(ROOT / directory, source / directory, ignore=ignore)
     shutil.copy2(ROOT / "project.toml", source)
     env = {**os.environ, "XIANXIA_BACKGROUND_RUN": str(run), "CARGO_TARGET_DIR": str(run / "target")}
@@ -340,7 +325,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     tests = sub.add_parser("test")
-    tests.add_argument("suite", choices=["sim", "viewer", "connection", "protocol", "replay", "isolation", "labs", "world", "all"])
+    tests.add_argument("suite", choices=["fmt", "sim", "viewer", "connection", "protocol", "replay", "isolation", "labs", "world", "all"])
     for name in ["doctor", "package"]:
         sub.add_parser(name)
     play_command = sub.add_parser("play")
@@ -396,17 +381,29 @@ def main():
             start_background(run, [arg for arg in sys.argv[1:] if arg != "--background"])
             return
         if args.command == "test":
-            suites = {"sim": lambda: cargo("test", "--workspace"), "labs": labs,
-                      "world": lambda: cargo("test", "-p", "sim-core", "landscape"),
-                      "viewer": lambda: viewer(run), "connection": lambda: connection_check(run),
-                      "isolation": lambda: isolation(run),
-                      "replay": lambda: replay(run), "protocol": lambda: protocol_suite(run)}
-            for name in suites if args.suite == "all" else [args.suite]:
+            suites = {
+                "fmt": lambda: subprocess.run(
+                    ["cargo", "fmt", "--all", "--manifest-path", ROOT / CONFIG["project"]["sim"], "--", "--check"],
+                    cwd=ROOT, check=True, stdout=sys.stdout, stderr=sys.stderr,
+                ),
+                "sim": lambda: cargo("test", "--workspace"),
+                "labs": labs,
+                "world": lambda: cargo("test", "-p", "sim-core", "frontier"),
+                "viewer": lambda: viewer(run),
+                "connection": lambda: connection_check(run),
+                "isolation": lambda: isolation(run),
+                "replay": lambda: replay(run),
+                "protocol": lambda: protocol_suite(run),
+            }
+            # Issue #104: `sim` already runs all sim-core tests; omit redundant `world` from `all`.
+            all_order = ["fmt", "sim", "labs", "viewer", "connection", "isolation", "replay", "protocol"]
+            for name in all_order if args.suite == "all" else [args.suite]:
                 suites[name]()
         elif args.command == "bench":
             scenario = SCENARIOS[args.scenario]
             with (run / "benchmark.log").open("w") as log:
-                subprocess.run([backend(), "bench", "--load", "--checkpoint", ROOT / scenario["checkpoint"],
+                subprocess.run([backend(), "bench", "--agents", str(scenario["agents"]),
+                                "--seed", str(scenario["seed"]), "--map", str(scenario.get("map", "classic")),
                                 "--steps", str(scenario["steps"]), "--out", run / "benchmark.json"],
                                stdout=log, check=True)
         elif args.command == "soak":

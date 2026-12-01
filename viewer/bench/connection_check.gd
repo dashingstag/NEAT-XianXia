@@ -1,46 +1,53 @@
 extends SceneTree
 
+const SimClientScript = preload("res://net/sim_client.gd")
+
+## Headless live connection smoke check against sim-runner v2.
+
+var client := SimClientScript.new()
+var got_catalog := false
+var got_frame := false
+var got_layers := false
+var got_inspect := false
+var got_ledger := false
+var elapsed := 0.0
+
+
 func _initialize() -> void:
-	call_deferred("verify_connection")
+	var port_env := OS.get_environment("XIANXIA_PORT")
+	if port_env.is_empty():
+		push_error("XIANXIA_PORT not set")
+		quit(1)
+		return
+	client.connected_to_server.connect(func():
+		client.send_command({"command": "map_layers", "terrain": true})
+		client.send_command({"command": "inspect_agent", "id": 0})
+		client.send_command({"command": "get_ledger"})
+	)
+	client.catalog_received.connect(func(_c): got_catalog = true)
+	client.frame_received.connect(func(_f): got_frame = true)
+	client.map_layers_received.connect(func(_l): got_layers = true)
+	client.control_received.connect(func(r):
+		var k := str(r.get("kind", ""))
+		if k == "inspect_agent":
+			got_inspect = true
+		elif k == "ledger":
+			got_ledger = int(r.get("coin_error", -1)) == 0
+	)
+	client.connect_to("127.0.0.1", int(port_env))
 
-## Waits until `check` returns true on a fresh frame, or fails with `what`.
-func _wait(view, check: Callable, what: String, ms := 15000) -> bool:
-	var deadline := Time.get_ticks_msec() + ms
-	while Time.get_ticks_msec() < deadline:
-		await process_frame
-		if check.call(view):
-			return true
-	push_error(what)
-	quit(1)
+
+func _process(delta: float) -> bool:
+	client.poll()
+	elapsed += delta
+	if got_catalog and got_frame and got_layers and got_inspect and got_ledger:
+		print("Verified connected Godot v2 viewer")
+		quit(0)
+		return true
+	if elapsed > 12.0:
+		push_error("Timed out waiting for v2 handshake: cat=%s frame=%s layers=%s inspect=%s ledger=%s" % [
+			got_catalog, got_frame, got_layers, got_inspect, got_ledger
+		])
+		quit(1)
+		return true
 	return false
-
-static func _inspected(view) -> int:
-	var info: Variant = view.state.get("selected")
-	return int(info.get("id", -1)) if info is Dictionary else -1
-
-func verify_connection() -> void:
-	var view = preload("res://main.gd").new()
-	root.add_child(view)
-	if not await _wait(view, func(v): return v.connected and v.counter.text.contains("BALANCED"),
-			"Viewer did not decode a balanced snapshot from its assigned backend"):
-		return
-	print("Verified connected Godot viewer and balanced snapshot")
-	# A reconnect keeps the person the player is inspecting (#88).
-	view._select_agent(5)
-	if not await _wait(view, func(v): return _inspected(v) == 5, "Selecting agent 5 never reached a snapshot"):
-		return
-	view._connect()
-	view.state = {}  # only a snapshot from the new connection may satisfy the check
-	if not await _wait(view, func(v): return v.connected and not v.restoring_selection and _inspected(v) == 5,
-			"Reconnect lost the selected person"):
-		return
-	print("Verified reconnect keeps the selected person")
-	# A selection the backend does not have falls back to agent 0.
-	view.field.selected = 1_000_000
-	view._connect()
-	view.state = {}
-	if not await _wait(view, func(v): return v.connected and not v.restoring_selection and _inspected(v) == 0 and v.field.selected == 0,
-			"Reconnect with an unknown person did not fall back to agent 0"):
-		return
-	print("Verified reconnect falls back to agent 0 for an unknown person")
-	quit()

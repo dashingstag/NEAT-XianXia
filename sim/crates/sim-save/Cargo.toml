@@ -1,0 +1,13 @@
+[package]
+name = "sim-save"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neat-core = { path = "../neat-core" }
+sim-catalog = { path = "../sim-catalog" }
+sim-core = { path = "../sim-core" }
+postcard.workspace = true
+serde.workspace = true
+zstd.workspace = true

@@ -18,7 +18,7 @@ func _ready() -> void:
 
 
 func render(store: Variant) -> void:
-	var info := store.inspection
+	var info: Dictionary = store.inspection
 	if info.is_empty():
 		_body.text = "Select an agent on the map or enter an ID."
 		return

@@ -23,6 +23,8 @@ var host := "127.0.0.1"
 func connect_to(target_host: String, target_port: int) -> void:
 	host = target_host
 	port = target_port
+	if tcp != null and tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		tcp.disconnect_from_host()
 	incoming.clear()
 	is_connected = false
 	tcp = StreamPeerTCP.new()

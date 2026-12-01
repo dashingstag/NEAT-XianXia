@@ -17,6 +17,16 @@ var _actions_by_id: Dictionary = {}
 var _terrains_by_id: Dictionary = {}
 
 
+## Clears per-world state when reconnecting to a fresh backend generation.
+## UI-local state (selected agent id, camera) intentionally survives.
+func reset_world() -> void:
+	map_layers = {}
+	frame = {}
+	inspection = {}
+	ledger = {}
+	wealth = []
+
+
 func set_catalog(cat: Dictionary) -> void:
 	catalog = cat
 	_goods_by_id.clear()

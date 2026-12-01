@@ -228,9 +228,11 @@ def reload_check(run):
         child_run = None
         while time.monotonic() < deadline:
             log_text = (run / "supervise.log").read_text(errors="replace") if (run / "supervise.log").exists() else ""
-            match = re.search(r"Run evidence:\s*(\S+)", log_text)
-            if match:
-                child_run = Path(match.group(1))
+            for line in log_text.splitlines():
+                if line.startswith("Run evidence:"):
+                    child_run = Path(line.split("Run evidence:", 1)[1].strip())
+                    break
+            if child_run is not None:
                 break
             if proc.poll() is not None:
                 raise RuntimeError(f"Supervisor exited before startup. See {run / 'supervise.log'}")

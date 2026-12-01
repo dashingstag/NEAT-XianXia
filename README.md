@@ -24,15 +24,20 @@ The viewer shows the latest merged PR and the running commit in its header and w
 
 | Directory | Responsibility |
 |---|---|
-| sim/crates/neat-core | Neural genomes, mutation, crossover and compiled inference |
-| sim/crates/sim-core | Authoritative people, families, relationships, councils, markets, town banks, wildlife, resources and deterministic world updates |
-| sim/crates/sim-runner | TCP server, command handling, snapshots, scenario generation and benchmarks |
-| viewer | Godot inspector, map, camera, animation and three zoom fidelities |
-| world | Named launch and benchmark scenarios. Terrain placement rules currently live in sim-core. |
-| contracts and fixtures | Wire and save compatibility, recorded synthetic town, and historical bank-world save |
-| labs | Runnable browser and simulation experiments, including Mind Observatory, Architecture Lab and Willow Crossing |
-| tools and .github/workflows | Shared local entry point, protocol checks and Windows CI |
+| sim/crates/neat-core | Semantic `SensorId(u16)` neural genomes, mutation, crossover and compiled inference |
+| sim/crates/sim-catalog | Data-driven `world/catalog.json` loader (goods, species + unknown fallback, terrains, actions, settlement rules) |
+| sim/crates/sim-core | Owned subsystem tables (`Agents`, `Economy`, `Ecology`, `WorldMap`, `SpatialGrid`, `EventQueue`), two-stage NEAT decisions, and single-owner `Ledger` with reservations |
+| sim/crates/sim-save | `XXV2` zstd-compressed named versioned chunk container (forward-compatible with future chunks) |
+| sim/crates/sim-wire | 3-lane `XNC2`/`XNV2` wire protocol (Catalog + MapLayers, viewport-culled `u16` entity stream, on-demand RPCs) |
+| sim/crates/sim-runner | Loopback TCP server (`serve`), `verify`, `bench`, and `soak` CLI |
+| viewer | Modular Godot v2 observatory (`net/sim_client.gd`, `state/world_store.gd`, `render/map_renderer.gd`, `ui/*`) |
+| world | `catalog.json` (single source of truth) and `scenarios.toml` |
+| contracts | v2 3-lane wire and `XXV2` save compatibility contract |
+| labs | Archived v1 implementation (`labs/legacy-v1/`) plus runnable browser and simulation experiments |
+| tools and .github/workflows | Shared local entry point, `rustfmt` + v2 protocol checks, and Windows CI |
 | skills | Project-owned workflows, with discovery copies for supported agent clients |
+
+See [docs/V2_ARCHITECTURE_PLAN.md](docs/V2_ARCHITECTURE_PLAN.md) for the full v2 milestone plan (M0–M6) and GitHub issue mapping.
 
 ## Check a change
 

@@ -32,7 +32,7 @@ func bind_store(s: Variant) -> void:
 func rebuild_terrain_texture() -> void:
 	if store == null:
 		return
-	var layers := store.map_layers
+	var layers: Dictionary = store.map_layers
 	if layers.has("map"):
 		map_width = float(layers["map"].get("width", map_width))
 		map_height = float(layers["map"].get("height", map_height))
@@ -51,7 +51,7 @@ func rebuild_terrain_texture() -> void:
 	for r in range(rows):
 		for c in range(cols):
 			var idx := r * cols + c
-			var col := store.terrain_color(classes[idx])
+			var col: Color = store.terrain_color(classes[idx])
 			if idx < elev.size():
 				var shade := 0.82 + (float(elev[idx]) / 255.0) * 0.32
 				col = Color(col.r * shade, col.g * shade, col.b * shade, 1.0)
@@ -144,9 +144,9 @@ func _draw() -> void:
 	# Resource patches (catalog texture with procedural fallback).
 	for p in meta.get("patches", []):
 		var pos := world_to_screen(Vector2(float(p["x"]), float(p["y"])))
-		var gdef := store.good_def(int(p.get("good_id", 0)))
+		var gdef: Dictionary = store.good_def(int(p.get("good_id", 0)))
 		var tex := _tex(str(gdef.get("glyph", "")))
-		var r := clamp(12.0 * zoom, 4.0, 18.0)
+		var r := clampf(12.0 * zoom, 4.0, 18.0)
 		if tex != null:
 			draw_texture_rect(tex, Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), false)
 		else:
@@ -156,7 +156,7 @@ func _draw() -> void:
 	var market_tex := _tex("site-glyphs-xianxia/market.png")
 	for m in meta.get("markets", []):
 		var pos := world_to_screen(Vector2(float(m["x"]), float(m["y"])))
-		var r := clamp(22.0 * zoom, 8.0, 28.0)
+		var r := clampf(22.0 * zoom, 8.0, 28.0)
 		if market_tex != null:
 			draw_texture_rect(market_tex, Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), false)
 		else:
@@ -168,9 +168,9 @@ func _draw() -> void:
 	# Wildlife (catalog species + explicit procedural fallback #100).
 	for an in store.frame.get("animals", []):
 		var pos := world_to_screen(Vector2(float(an["x"]), float(an["y"])))
-		var sp := store.species_display(int(an.get("species", 0)))
+		var sp: Dictionary = store.species_display(int(an.get("species", 0)))
 		var col := Color.html(str(sp.get("fallback_color", "#d066e0")))
-		var r := clamp(6.0 * zoom, 2.5, 9.0)
+		var r := clampf(6.0 * zoom, 2.5, 9.0)
 		var shape := str(sp.get("fallback_shape", "circle"))
 		if shape == "diamond":
 			var pts := PackedVector2Array([
@@ -189,8 +189,8 @@ func _draw() -> void:
 	# Agents.
 	for a in store.frame.get("agents", []):
 		var pos := world_to_screen(Vector2(float(a["x"]), float(a["y"])))
-		var col := store.action_color(int(a.get("action", 0)))
-		var r := clamp(5.0 * zoom, 2.0, 8.0)
+		var col: Color = store.action_color(int(a.get("action", 0)))
+		var r := clampf(5.0 * zoom, 2.0, 8.0)
 		draw_circle(pos, r, col)
 		if int(a["id"]) == store.selected_agent:
 			draw_arc(pos, r + 4.0, 0.0, TAU, 20, Color.WHITE, 2.0)

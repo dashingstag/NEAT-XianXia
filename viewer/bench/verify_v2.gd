@@ -3,7 +3,16 @@ extends SceneTree
 const SimClientScript = preload("res://net/sim_client.gd")
 const WorldStoreScript = preload("res://state/world_store.gd")
 
+## Compile gate: preloading the production scripts forces their compilation, so a
+## parse failure in any of them prints SCRIPT ERROR and fails this suite.
+const MainScript = preload("res://main.gd")
+const MapRendererScript = preload("res://render/map_renderer.gd")
+const InspectorPanelScript = preload("res://ui/inspector_panel.gd")
+const EconomyPanelScript = preload("res://ui/economy_panel.gd")
+const GuildPanelScript = preload("res://ui/guild_panel.gd")
+
 ## Headless viewer verification:
+## - Compilation of every production script shipped in the interactive game
 ## - Catalog parsing, unknown-species fallback (#100), settlement tier rules (#99)
 ## - XNV2 binary frame decode with full u16 action IDs (> 63)
 

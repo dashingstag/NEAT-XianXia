@@ -16,6 +16,7 @@ pub mod events;
 pub mod guild;
 pub mod map;
 pub mod qi;
+pub mod scheduler;
 pub mod spatial;
 pub mod urban;
 
@@ -31,6 +32,7 @@ use map::{Exploration, MapSize, WorldMap};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
 use qi::QiSystem;
 use rayon::prelude::*;
+use scheduler::ChunkScheduler;
 use serde::{Deserialize, Serialize};
 use sim_catalog::{ActionId, Catalog, GoodId};
 use spatial::SpatialGrid;
@@ -96,6 +98,7 @@ pub struct World {
     pub guild: GuildSystem,
     pub countries: Countries,
     pub qi: QiSystem,
+    pub scheduler: ChunkScheduler,
     pub stats: Statistics,
     pub events: EventQueue,
     pub watched_agent: Option<usize>,
@@ -222,6 +225,7 @@ impl World {
         let mut countries = Countries::default();
         countries.seed_two_founding_countries(&mut economy.markets);
         let qi = QiSystem::seed_for_world(seed, &map, agent_count);
+        let scheduler = ChunkScheduler::for_map_size(size);
 
         let mut world = Self {
             seed,
@@ -242,6 +246,7 @@ impl World {
             guild,
             countries,
             qi,
+            scheduler,
             stats: Statistics::default(),
             events: EventQueue::default(),
             watched_agent: Some(0),
@@ -288,17 +293,65 @@ impl World {
     /// Authoritative deterministic tick with explicit ordered phases.
     pub fn step(&mut self, parallel: bool) {
         self.tick += 1;
-        self.phase_regen_and_vitals();
+        let due_scales = self.compute_due_scales();
+        self.phase_regen_and_vitals(&due_scales);
         self.phase_spatial_sync();
-        let decisions = self.phase_parallel_decide(parallel);
+        let decisions = self.phase_parallel_decide(parallel, &due_scales);
         self.phase_ordered_apply(decisions);
-        self.phase_movement_and_actions();
+        self.phase_movement_and_actions(&due_scales);
         self.phase_resolve_events();
         self.phase_economy_and_urban();
         self.phase_ecology();
     }
 
-    fn phase_regen_and_vitals(&mut self) {
+    fn compute_due_scales(&mut self) -> Vec<f32> {
+        let n = self.agents.len();
+        if !self.scheduler.enabled {
+            self.scheduler.last_full_ticked = n as u32;
+            self.scheduler.last_macro_ticked = 0;
+            self.scheduler.last_skipped = 0;
+            return vec![1.0; n];
+        }
+        let positions = self
+            .economy
+            .markets
+            .iter()
+            .map(|m| (m.x, m.y))
+            .chain(self.guild.halls.iter().map(|h| (h.x, h.y)));
+        self.scheduler
+            .refresh_active_positions(&self.map, positions);
+        let mut full = 0u32;
+        let mut macro_t = 0u32;
+        let mut skipped = 0u32;
+        let mut scales = Vec::with_capacity(n);
+        for i in 0..n {
+            if !self.agents.alive[i] {
+                scales.push(0.0);
+                continue;
+            }
+            let chunk = self.map.spec.chunk_of(self.agents.x[i], self.agents.y[i]);
+            match self.scheduler.step_scale(chunk, self.tick) {
+                Some(s) if s <= 1.0 => {
+                    full += 1;
+                    scales.push(1.0);
+                }
+                Some(s) => {
+                    macro_t += 1;
+                    scales.push(s);
+                }
+                None => {
+                    skipped += 1;
+                    scales.push(0.0);
+                }
+            }
+        }
+        self.scheduler.last_full_ticked = full;
+        self.scheduler.last_macro_ticked = macro_t;
+        self.scheduler.last_skipped = skipped;
+        scales
+    }
+
+    fn phase_regen_and_vitals(&mut self, due_scales: &[f32]) {
         for p in &mut self.economy.patches {
             if p.stock >= p.capacity || p.renewal <= 0.0 {
                 continue;
@@ -317,15 +370,20 @@ impl World {
             if !a.alive[i] {
                 continue;
             }
-            a.age_ticks[i] = a.age_ticks[i].saturating_add(1);
-            a.hunger[i] = (a.hunger[i] + DT * 0.45).min(100.0);
+            let scale = due_scales.get(i).copied().unwrap_or(1.0);
+            if scale <= 0.0 {
+                continue;
+            }
+            let dt = DT * scale;
+            a.age_ticks[i] = a.age_ticks[i].saturating_add(scale.round() as u32);
+            a.hunger[i] = (a.hunger[i] + dt * 0.45).min(100.0);
             if a.sleeping[i] {
-                a.energy[i] = (a.energy[i] + DT * 3.0).min(100.0);
+                a.energy[i] = (a.energy[i] + dt * 3.0).min(100.0);
                 if a.energy[i] >= 90.0 {
                     a.sleeping[i] = false;
                 }
             } else {
-                a.energy[i] = (a.energy[i] - DT * 0.14).max(0.0);
+                a.energy[i] = (a.energy[i] - dt * 0.14).max(0.0);
             }
 
             if a.hunger[i] > 50.0 && a.food[i] > 0 {
@@ -337,10 +395,10 @@ impl World {
             }
 
             if a.hunger[i] > 90.0 {
-                a.health[i] -= DT * 0.6;
+                a.health[i] -= dt * 0.6;
             }
             if a.energy[i] <= 0.0 {
-                a.health[i] -= DT * 0.4;
+                a.health[i] -= dt * 0.4;
             }
             if a.health[i] <= 0.0 {
                 a.health[i] = 0.0;
@@ -371,7 +429,7 @@ impl World {
         }
     }
 
-    fn phase_parallel_decide(&self, parallel: bool) -> Vec<Decision> {
+    fn phase_parallel_decide(&self, parallel: bool, due_scales: &[f32]) -> Vec<Decision> {
         let stride = 10usize;
         let start = (self.tick as usize) % stride;
         let n = self.agents.len();
@@ -379,11 +437,23 @@ impl World {
         if parallel {
             (0..count)
                 .into_par_iter()
-                .filter_map(|k| decide_agent(self, start + k * stride))
+                .filter_map(|k| {
+                    let i = start + k * stride;
+                    if due_scales.get(i).copied().unwrap_or(1.0) <= 0.0 {
+                        return None;
+                    }
+                    decide_agent(self, i)
+                })
                 .collect()
         } else {
             (0..count)
-                .filter_map(|k| decide_agent(self, start + k * stride))
+                .filter_map(|k| {
+                    let i = start + k * stride;
+                    if due_scales.get(i).copied().unwrap_or(1.0) <= 0.0 {
+                        return None;
+                    }
+                    decide_agent(self, i)
+                })
                 .collect()
         }
     }
@@ -412,13 +482,18 @@ impl World {
         }
     }
 
-    fn phase_movement_and_actions(&mut self) {
-        let speed = 28.0f32 * DT;
+    fn phase_movement_and_actions(&mut self, due_scales: &[f32]) {
+        let base_speed = 28.0f32 * DT;
         let n = self.agents.len();
         for i in 0..n {
             if !self.agents.alive[i] {
                 continue;
             }
+            let scale = due_scales.get(i).copied().unwrap_or(1.0);
+            if scale <= 0.0 {
+                continue;
+            }
+            let speed = base_speed * scale;
             let action = self.agents.action[i];
             let target = self.agents.target[i];
             let dest = self.resolve_destination(i, action, target);
@@ -1434,5 +1509,34 @@ mod tests {
         assert_eq!(w.qi.dao_table[tid as usize].scroll_count, 1);
         assert!(w.qi.rumours_shared >= 1);
         w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6_x25_tiered_scheduler_bit_exact_and_conserved() {
+        let mut par = World::new(200, 42, MapSize::X25).unwrap();
+        let mut ser = World::new(200, 42, MapSize::X25).unwrap();
+        assert!(par.scheduler.enabled);
+        // Place half of agents in distant wilderness chunks.
+        let (w, h) = (par.map.width(), par.map.height());
+        for a in 0..200 {
+            if a % 2 == 1 {
+                let x = w * (0.1 + ((a * 37) % 80) as f32 / 100.0);
+                let y = h * (0.1 + ((a * 53) % 80) as f32 / 100.0);
+                par.agents.x[a] = x;
+                par.agents.y[a] = y;
+                ser.agents.x[a] = x;
+                ser.agents.y[a] = y;
+            }
+        }
+        for _ in 0..24 {
+            par.step(true);
+            ser.step(false);
+        }
+        assert_eq!(par.state_digest(), ser.state_digest());
+        assert!(
+            par.scheduler.last_skipped > 0,
+            "expected distant wilderness agents to use macro stride"
+        );
+        par.check_invariants().unwrap();
     }
 }

@@ -415,6 +415,9 @@ fn handle_command(
                 max_y,
                 limit,
             };
+            world
+                .scheduler
+                .set_observed_rect(&world.map, min_x, min_y, max_x, max_y);
             client.frame_dirty = true;
             encode_control(&json!({ "ok": true, "kind": "viewport_updated" }))
         }

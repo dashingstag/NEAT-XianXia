@@ -104,6 +104,6 @@ viewer/
 - Qi Layer & Cultivation: conserved qi veins, spirit beast awakening, hidden per-seed Dao discovery table, experimentation/scrolls/rumours, player nudges, and `--dev` Dao Table RPC panel, saved in `qi.v1`.
 - **Exit**: Multi-seed soak reaches country accession/treaty and post-guild technique discovery.
 
-### M6 — x25 / x100 Multi-Frequency Scale
+### M6 — x25 / x100 Multi-Frequency Scale (Implemented)
 - Tiered chunk scheduling (full tick for active/observed chunks, conserved macro-ticks for distant wilderness chunks).
 - 100k–1M agent profiling and p95/p99 tick budget verification against 100 ms.

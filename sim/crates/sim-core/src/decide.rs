@@ -7,6 +7,7 @@ use sim_catalog::{ActionId, FamilyId, GoodId};
 
 use crate::{
     agents::{DecisionRecord, NO_TARGET},
+    education::Aspiration,
     World,
 };
 
@@ -20,6 +21,8 @@ pub struct Decision {
     pub target: u32,
     pub good: GoodId,
     pub family_scores: [f32; FAMILY_COUNT],
+    pub aspiration_opportunity: bool,
+    pub aspiration_aligned: bool,
 }
 
 impl Decision {
@@ -51,6 +54,21 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         0.0
     };
     let sample = world.map.sample(x, y);
+    let dread = world
+        .ecology
+        .predator_dread_at(&world.spatial, &world.catalog, x, y);
+    let near_prey = nearest_huntable_animal(world, x, y, 320.0).is_some();
+    let near_carcass = nearest_carcass(world, x, y, 360.0).is_some();
+    let has_weapon = a.weapon[i] != 0;
+    let asp_school = world
+        .education
+        .agents
+        .get(i)
+        .map(|p| {
+            matches!(p.aspiration, Aspiration::Teacher | Aspiration::Scholar)
+                && world.education.school_for_market(a.home[i], x, y).is_some()
+        })
+        .unwrap_or(false);
 
     s.set(SensorId::HUNGER, (a.hunger[i] / 100.0).clamp(0.0, 1.0));
     s.set(SensorId::ENERGY, (a.energy[i] / 100.0).clamp(0.0, 1.0));
@@ -96,6 +114,7 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
             1.0
         },
     );
+    s.set(SensorId::DREAD, dread);
     s.set(SensorId::QI_PRESSURE, sample.qi);
     s.set(
         SensorId::CONTINUITY,
@@ -104,6 +123,13 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         } else {
             0.0
         },
+    );
+    s.set(SensorId::NEAR_PREY, if near_prey { 1.0 } else { 0.0 });
+    s.set(SensorId::NEAR_CARCASS, if near_carcass { 1.0 } else { 0.0 });
+    s.set(SensorId::HAS_WEAPON, if has_weapon { 1.0 } else { 0.0 });
+    s.set(
+        SensorId::ASPIRATION_SCHOOL,
+        if asp_school { 1.0 } else { 0.0 },
     );
     s
 }
@@ -121,9 +147,34 @@ pub fn decide_agent(world: &World, i: usize) -> Option<Decision> {
     // while still letting NEAT weights steer specialization.
     let hunger = world.agents.hunger[i] / 100.0;
     let energy = world.agents.energy[i] / 100.0;
-    scores[FamilyId::SURVIVAL.0 as usize] += (hunger * 0.9) + ((1.0 - energy) * 0.7);
+    let dread = sensors.get(SensorId::DREAD);
+    scores[FamilyId::SURVIVAL.0 as usize] += (hunger * 0.9) + ((1.0 - energy) * 0.7) + dread * 0.6;
     if world.agents.cargo[i] > 0 {
         scores[FamilyId::GATHER.0 as usize] += 0.6;
+    }
+
+    // Check whether the agent has an aspiration-aligned feasible opportunity this tick.
+    let (aspiration, goal_completed) = world
+        .education
+        .agents
+        .get(i)
+        .map(|p| (p.aspiration, p.goal_completed))
+        .unwrap_or((Aspiration::None, false));
+    let aligned_target = aspiration.aligned_action();
+    let mut aspiration_opportunity = false;
+    if let Some(target_act) = aligned_target {
+        for fam_idx in 0..FAMILY_COUNT {
+            if let Some((act, _, _)) = pick_target_for_family(world, i, FamilyId(fam_idx as u16)) {
+                if act == target_act {
+                    aspiration_opportunity = true;
+                    // Aspiration motivation when physiological needs are met.
+                    if hunger < 0.65 && energy > 0.35 && dread < 0.3 {
+                        scores[fam_idx] += if goal_completed { 0.45 } else { 1.35 };
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     // Rank families deterministically (tie-break by FamilyId).
@@ -133,6 +184,7 @@ pub fn decide_agent(world: &World, i: usize) -> Option<Decision> {
     for fam_idx in order {
         let family = FamilyId(fam_idx as u16);
         if let Some((action, target, good)) = pick_target_for_family(world, i, family) {
+            let aspiration_aligned = aligned_target == Some(action);
             return Some(Decision {
                 agent: i,
                 family,
@@ -140,6 +192,8 @@ pub fn decide_agent(world: &World, i: usize) -> Option<Decision> {
                 target,
                 good,
                 family_scores: scores,
+                aspiration_opportunity,
+                aspiration_aligned,
             });
         }
     }
@@ -151,6 +205,8 @@ pub fn decide_agent(world: &World, i: usize) -> Option<Decision> {
         target: world.agents.home[i],
         good: GoodId::BERRIES,
         family_scores: scores,
+        aspiration_opportunity,
+        aspiration_aligned: aligned_target == Some(ActionId::REST),
     })
 }
 
@@ -186,6 +242,14 @@ fn pick_target_for_family(
             if a.cargo[i] > 0 {
                 return Some((ActionId::DELIVER, home, a.cargo_kind[i]));
             }
+            if let Some(cid) = nearest_carcass(world, x, y, 360.0) {
+                return Some((ActionId::BUTCHER_CARCASS, cid, GoodId::MEAT));
+            }
+            if a.weapon[i] != 0 || a.health[i] > 70.0 {
+                if let Some(aid) = nearest_huntable_animal(world, x, y, 280.0) {
+                    return Some((ActionId::HUNT, aid, GoodId::MEAT));
+                }
+            }
             let (pid, good) = nearest_patch(world, x, y, false)?;
             Some((ActionId::GATHER_RESOURCE, pid, good))
         }
@@ -198,6 +262,9 @@ fn pick_target_for_family(
         }
         FamilyId::BUILD => {
             let m = world.economy.markets.get(home as usize)?;
+            if a.weapon[i] == 0 && m.stock[GoodId::TIMBER.0 as usize] >= 2 {
+                return Some((ActionId::CRAFT_WEAPON, home, GoodId::SPEAR));
+            }
             if m.stock[GoodId::TIMBER.0 as usize] >= 4 {
                 return Some((ActionId::BUILD_SHELTER, home, GoodId::TIMBER));
             }
@@ -209,10 +276,69 @@ fn pick_target_for_family(
             }
             None
         }
-        FamilyId::SOCIAL => Some((ActionId::SOCIALIZE, home, GoodId::BERRIES)),
+        FamilyId::SOCIAL => {
+            if let Some(school) = world.education.school_for_market(home, x, y) {
+                let asp = world
+                    .education
+                    .agents
+                    .get(i)
+                    .map(|p| p.aspiration)
+                    .unwrap_or(Aspiration::None);
+                if world.education.is_teacher_eligible(i)
+                    && (asp == Aspiration::Teacher || school.sessions_taught == 0)
+                {
+                    return Some((ActionId::TEACH, school.id, GoodId::BERRIES));
+                }
+                if asp == Aspiration::Scholar {
+                    return Some((ActionId::STUDY, school.id, GoodId::BERRIES));
+                }
+            }
+            Some((ActionId::SOCIALIZE, home, GoodId::BERRIES))
+        }
         FamilyId::EXPLORE => Some((ActionId::EXPLORE_FRONTIER, NO_TARGET, GoodId::BERRIES)),
         _ => None,
     }
+}
+
+fn nearest_carcass(world: &World, x: f32, y: f32, radius: f32) -> Option<u32> {
+    let r2 = radius * radius;
+    let mut best: Option<(f32, u32)> = None;
+    for c in &world.ecology.carcasses {
+        if c.portions == 0 {
+            continue;
+        }
+        let d2 = (c.x - x).powi(2) + (c.y - y).powi(2);
+        if d2 <= r2
+            && best
+                .map(|b| d2 < b.0 || (d2 == b.0 && c.id < b.1))
+                .unwrap_or(true)
+        {
+            best = Some((d2, c.id));
+        }
+    }
+    best.map(|(_, cid)| cid)
+}
+
+fn nearest_huntable_animal(world: &World, x: f32, y: f32, radius: f32) -> Option<u32> {
+    let r2 = radius * radius;
+    let mut best: Option<(f32, u32)> = None;
+    for aid in world.spatial.animals_near(x, y, radius, 16) {
+        let Some(a) = world.ecology.animals.get(aid as usize) else {
+            continue;
+        };
+        if !a.alive {
+            continue;
+        }
+        let d2 = (a.x - x).powi(2) + (a.y - y).powi(2);
+        if d2 <= r2
+            && best
+                .map(|b| d2 < b.0 || (d2 == b.0 && aid < b.1))
+                .unwrap_or(true)
+        {
+            best = Some((d2, aid));
+        }
+    }
+    best.map(|(_, aid)| aid)
 }
 
 fn nearest_patch(world: &World, x: f32, y: f32, food_only: bool) -> Option<(u32, GoodId)> {

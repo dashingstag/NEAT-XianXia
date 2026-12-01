@@ -28,6 +28,7 @@ pub struct Agents {
     pub food: Vec<u32>,
     pub cargo: Vec<u32>,
     pub cargo_kind: Vec<GoodId>,
+    pub weapon: Vec<u16>,
     pub home: Vec<u32>,
     pub action: Vec<ActionId>,
     pub target: Vec<u32>,
@@ -54,6 +55,7 @@ impl Agents {
             food: Vec::with_capacity(n),
             cargo: Vec::with_capacity(n),
             cargo_kind: Vec::with_capacity(n),
+            weapon: Vec::with_capacity(n),
             home: Vec::with_capacity(n),
             action: Vec::with_capacity(n),
             target: Vec::with_capacity(n),
@@ -80,6 +82,7 @@ impl Agents {
         self.food.push(food);
         self.cargo.push(0);
         self.cargo_kind.push(GoodId::BERRIES);
+        self.weapon.push(0);
         self.home.push(home);
         self.action.push(ActionId::REST);
         self.target.push(NO_TARGET);

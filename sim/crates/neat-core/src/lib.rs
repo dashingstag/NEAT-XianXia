@@ -25,6 +25,10 @@ impl SensorId {
     pub const DREAD: Self = Self(13);
     pub const QI_PRESSURE: Self = Self(14);
     pub const CONTINUITY: Self = Self(15);
+    pub const NEAR_PREY: Self = Self(16);
+    pub const NEAR_CARCASS: Self = Self(17);
+    pub const HAS_WEAPON: Self = Self(18);
+    pub const ASPIRATION_SCHOOL: Self = Self(19);
 
     pub const CORE_SENSORS: [Self; 16] = [
         Self::HUNGER,

@@ -87,7 +87,7 @@ viewer/
 - Updated `tools/dev.py`, `testing/protocol/`, `project.toml`, `contracts/README.md`, and `.github/workflows/verify.yml` (enforcing `rustfmt` #101 and non-duplicated test runs #104).
 - **Exit**: `python testing/run.py test all` and `python tools/dev.py package` pass cleanly.
 
-### M3 — Ecology, Hunting, Education & Aspirations
+### M3 — Ecology, Hunting, Education & Aspirations (Implemented)
 - Wildlife NEAT brains, den ranges, age-scaled lethality, carcasses with finite meat, hunting with crafted spears/bows, and `SensorId::Dread` (zero genome migration).
 - Education & aspiration opportunities with synthetic teacher-alignment fixture (#48).
 - `labs/path-network-lab` route integration tests (#103).

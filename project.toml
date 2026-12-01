@@ -1,8 +1,9 @@
 [project]
-name = "NEAT Xianxia"
+name = "NEAT Xianxia v2"
 sim = "sim/Cargo.toml"
 viewer = "viewer"
 world = "world/scenarios.toml"
+catalog = "world/catalog.json"
 
 [toolchain]
 rust = "1.99.1"
@@ -12,8 +13,4 @@ node_major = 24
 
 [contracts]
 wire = 2
-save = 34
-old_save = "fixtures/bank-v12.snapshot"
-dev_save = "fixtures/dev-v34.snapshot"
-release_save = "fixtures/release-v33.snapshot"
-town_frame = "fixtures/town-shop.json"
+save = "XXV2"

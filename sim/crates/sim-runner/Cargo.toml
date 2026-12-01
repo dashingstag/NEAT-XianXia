@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sim-catalog = { path = "../sim-catalog" }
 sim-core = { path = "../sim-core" }
-neat-core = { path = "../neat-core" }
+sim-save = { path = "../sim-save" }
+sim-wire = { path = "../sim-wire" }
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rayon.workspace = true
-postcard.workspace = true
-

@@ -1,29 +1,30 @@
 [founders]
-agents = 10000
+agents = 512
 seed = 42
+map = "classic"
 
-# Opt-in generated frontier worlds. `map` selects the preset
-# (classic|x4|x25|x100, side-length multipliers of the 3072x1920 map).
-# Launch with: python tools/dev.py play --scenario frontier-x4
 [frontier-x4]
-agents = 10000
+agents = 1024
 seed = 42
 map = "x4"
 
 [frontier-x25]
-agents = 10000
+agents = 2048
 seed = 42
 map = "x25"
 
 [frontier-x100]
-agents = 10000
+agents = 4096
 seed = 42
 map = "x100"
 
 [protocol]
-agents = 1000
+agents = 128
 seed = 77
+map = "classic"
 
 [mature-town]
-checkpoint = "fixtures/bank-v12.snapshot"
+agents = 1024
+seed = 42
+map = "classic"
 steps = 100

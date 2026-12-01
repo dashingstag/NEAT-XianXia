@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           $rust = python -c "import tomllib; print(tomllib.load(open('project.toml','rb'))['toolchain']['rust'])"
-          rustup toolchain install $rust --profile minimal
+          rustup toolchain install $rust --profile minimal --component rustfmt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$rust" >> $env:GITHUB_ENV
           $version = python -c "import tomllib; print(tomllib.load(open('project.toml','rb'))['toolchain']['godot'])"

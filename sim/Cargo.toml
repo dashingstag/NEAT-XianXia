@@ -1,9 +1,16 @@
 [workspace]
-members = ["crates/neat-core", "crates/sim-core", "crates/sim-runner"]
+members = [
+    "crates/neat-core",
+    "crates/sim-catalog",
+    "crates/sim-core",
+    "crates/sim-save",
+    "crates/sim-wire",
+    "crates/sim-runner",
+]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -23,4 +30,3 @@ incremental = false
 
 [profile.test]
 incremental = false
-

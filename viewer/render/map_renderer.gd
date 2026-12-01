@@ -1,0 +1,196 @@
+extends Control
+
+## Modular map viewport: renders terrain raster, fog-of-war, markets, patches,
+## agents, and wildlife from WorldStore using committed Xianxia textures with
+## deterministic procedural fallbacks (#100).
+
+signal agent_picked(agent_id: int)
+signal viewport_changed(rect: Rect2)
+
+const TEX_DIR := "res://assets/parked/"
+
+var store: Variant
+var camera_center := Vector2(1536.0, 960.0)
+var zoom := 0.35
+var map_width := 3072.0
+var map_height := 1920.0
+var _panning := false
+var _pan_start := Vector2.ZERO
+var _terrain_tex: ImageTexture
+var _tex_cache: Dictionary = {}
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	clip_contents = true
+
+
+func bind_store(s: Variant) -> void:
+	store = s
+
+
+func rebuild_terrain_texture() -> void:
+	if store == null:
+		return
+	var layers := store.map_layers
+	if layers.has("map"):
+		map_width = float(layers["map"].get("width", map_width))
+		map_height = float(layers["map"].get("height", map_height))
+	var terrain: Dictionary = layers.get("terrain", {})
+	if terrain.is_empty():
+		return
+	var cols := int(terrain.get("cols", 0))
+	var rows := int(terrain.get("rows", 0))
+	if cols <= 0 or rows <= 0:
+		return
+	var classes := Marshalls.base64_to_raw(str(terrain.get("classes", "")))
+	var elev := Marshalls.base64_to_raw(str(terrain.get("elevation", "")))
+	if classes.size() < cols * rows:
+		return
+	var img := Image.create(cols, rows, false, Image.FORMAT_RGBA8)
+	for r in range(rows):
+		for c in range(cols):
+			var idx := r * cols + c
+			var col := store.terrain_color(classes[idx])
+			if idx < elev.size():
+				var shade := 0.82 + (float(elev[idx]) / 255.0) * 0.32
+				col = Color(col.r * shade, col.g * shade, col.b * shade, 1.0)
+			img.set_pixel(c, r, col)
+	_terrain_tex = ImageTexture.create_from_image(img)
+	queue_redraw()
+
+
+func world_to_screen(p: Vector2) -> Vector2:
+	return (p - camera_center) * zoom + size * 0.5
+
+
+func screen_to_world(p: Vector2) -> Vector2:
+	return (p - size * 0.5) / max(zoom, 0.01) + camera_center
+
+
+func current_world_rect() -> Rect2:
+	var tl := screen_to_world(Vector2.ZERO)
+	var br := screen_to_world(size)
+	return Rect2(tl, br - tl)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			zoom = clamp(zoom * 1.15, 0.08, 4.0)
+			viewport_changed.emit(current_world_rect())
+			queue_redraw()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+			zoom = clamp(zoom / 1.15, 0.08, 4.0)
+			viewport_changed.emit(current_world_rect())
+			queue_redraw()
+		elif event.button_index == MOUSE_BUTTON_MIDDLE or event.button_index == MOUSE_BUTTON_RIGHT:
+			_panning = event.pressed
+			_pan_start = event.position
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			_pick_agent_at(event.position)
+	elif event is InputEventMouseMotion and _panning:
+		var delta: Vector2 = event.position - _pan_start
+		_pan_start = event.position
+		camera_center -= delta / max(zoom, 0.01)
+		viewport_changed.emit(current_world_rect())
+		queue_redraw()
+
+
+func _pick_agent_at(screen_pos: Vector2) -> void:
+	if store == null:
+		return
+	var best_id := -1
+	var best_d2 := 24.0 * 24.0
+	for a in store.frame.get("agents", []):
+		var sp := world_to_screen(Vector2(float(a["x"]), float(a["y"])))
+		var d2 := sp.distance_squared_to(screen_pos)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_id = int(a["id"])
+	if best_id >= 0:
+		agent_picked.emit(best_id)
+
+
+func _tex(rel_path: String) -> Texture2D:
+	if rel_path.is_empty():
+		return null
+	if _tex_cache.has(rel_path):
+		return _tex_cache[rel_path]
+	var full := TEX_DIR + rel_path
+	var tex: Texture2D = null
+	if FileAccess.file_exists(full):
+		var img := Image.load_from_file(ProjectSettings.globalize_path(full))
+		if img != null and not img.is_empty():
+			tex = ImageTexture.create_from_image(img)
+	_tex_cache[rel_path] = tex
+	return tex
+
+
+func _draw() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.08, 0.07, 1.0), true)
+	if store == null:
+		return
+	var tl := world_to_screen(Vector2.ZERO)
+	var br := world_to_screen(Vector2(map_width, map_height))
+	var map_rect := Rect2(tl, br - tl)
+	if _terrain_tex != null:
+		draw_texture_rect(_terrain_tex, map_rect, false)
+	else:
+		draw_rect(map_rect, Color(0.18, 0.27, 0.20, 1.0), true)
+
+	var meta: Dictionary = store.frame.get("meta", {})
+
+	# Resource patches (catalog texture with procedural fallback).
+	for p in meta.get("patches", []):
+		var pos := world_to_screen(Vector2(float(p["x"]), float(p["y"])))
+		var gdef := store.good_def(int(p.get("good_id", 0)))
+		var tex := _tex(str(gdef.get("glyph", "")))
+		var r := clamp(12.0 * zoom, 4.0, 18.0)
+		if tex != null:
+			draw_texture_rect(tex, Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), false)
+		else:
+			draw_circle(pos, r * 0.65, Color.html(str(gdef.get("fallback_color", "#7ec48a"))))
+
+	# Markets / settlements.
+	var market_tex := _tex("site-glyphs-xianxia/market.png")
+	for m in meta.get("markets", []):
+		var pos := world_to_screen(Vector2(float(m["x"]), float(m["y"])))
+		var r := clamp(22.0 * zoom, 8.0, 28.0)
+		if market_tex != null:
+			draw_texture_rect(market_tex, Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), false)
+		else:
+			draw_rect(Rect2(pos - Vector2(r * 0.6, r * 0.6), Vector2(r * 1.2, r * 1.2)), Color.html("#e5c985"), true)
+		draw_string(ThemeDB.fallback_font, pos + Vector2(-30, -r - 4),
+			"%s (%s)" % [str(m.get("name", "")), str(m.get("tier_name", ""))],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.93, 0.86))
+
+	# Wildlife (catalog species + explicit procedural fallback #100).
+	for an in store.frame.get("animals", []):
+		var pos := world_to_screen(Vector2(float(an["x"]), float(an["y"])))
+		var sp := store.species_display(int(an.get("species", 0)))
+		var col := Color.html(str(sp.get("fallback_color", "#d066e0")))
+		var r := clamp(6.0 * zoom, 2.5, 9.0)
+		var shape := str(sp.get("fallback_shape", "circle"))
+		if shape == "diamond":
+			var pts := PackedVector2Array([
+				pos + Vector2(0, -r), pos + Vector2(r, 0),
+				pos + Vector2(0, r), pos + Vector2(-r, 0),
+			])
+			draw_colored_polygon(pts, col)
+		elif shape == "triangle":
+			var pts := PackedVector2Array([
+				pos + Vector2(0, -r), pos + Vector2(r, r), pos + Vector2(-r, r),
+			])
+			draw_colored_polygon(pts, col)
+		else:
+			draw_circle(pos, r, col)
+
+	# Agents.
+	for a in store.frame.get("agents", []):
+		var pos := world_to_screen(Vector2(float(a["x"]), float(a["y"])))
+		var col := store.action_color(int(a.get("action", 0)))
+		var r := clamp(5.0 * zoom, 2.0, 8.0)
+		draw_circle(pos, r, col)
+		if int(a["id"]) == store.selected_agent:
+			draw_arc(pos, r + 4.0, 0.0, TAU, 20, Color.WHITE, 2.0)

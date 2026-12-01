@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 // One entry point for both labs. /trail/* serves trail-lab, /cover/*
 // serves path-cover-lab; both labs' relative data/ fetches resolve to
@@ -14,6 +15,20 @@ const types = {
   '.bin': 'application/octet-stream',
 };
 
+export function resolveRoute(rawUrl) {
+  const url = rawUrl?.split('?')[0] ?? '/';
+  if (url === '/' || url === '/index.html') return 'index.html';
+  for (const [prefix, root] of Object.entries(roots)) {
+    if (!url.startsWith(prefix)) continue;
+    const rel = url.slice(prefix.length) || 'index.html';
+    if (rel.startsWith('data/')) {
+      return `../trail-lab/data/${rel.slice(5)}`;
+    }
+    return root + rel;
+  }
+  return null;
+}
+
 async function serve(rel, res) {
   try {
     const data = await readFile(new URL(rel, import.meta.url));
@@ -26,17 +41,15 @@ async function serve(rel, res) {
   }
 }
 
-http.createServer(async (req, res) => {
-  const url = req.url?.split('?')[0] ?? '/';
-  if (url === '/' || url === '/index.html') return serve('index.html', res);
-  for (const [prefix, root] of Object.entries(roots)) {
-    if (!url.startsWith(prefix)) continue;
-    const rel = url.slice(prefix.length) || 'index.html';
-    if (rel.startsWith('data/')) {
-      return serve(`../trail-lab/data/${rel.slice(5)}`, res);
-    }
-    return serve(root + rel, res);
-  }
-  res.writeHead(404);
-  res.end('Not found');
-}).listen(4177, '127.0.0.1', () => console.log('Local: http://127.0.0.1:4177'));
+export function createApp() {
+  return http.createServer(async (req, res) => {
+    const target = resolveRoute(req.url);
+    if (target) return serve(target, res);
+    res.writeHead(404);
+    res.end('Not found');
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  createApp().listen(4177, '127.0.0.1', () => console.log('Local: http://127.0.0.1:4177'));
+}

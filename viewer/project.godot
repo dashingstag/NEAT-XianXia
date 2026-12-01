@@ -1,7 +1,7 @@
 config_version=5
 
 [application]
-config/name="Xianxia · Native Observatory"
+config/name="Xianxia v2 · Modular Observatory"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 
@@ -16,4 +16,3 @@ window/stretch/mode="canvas_items"
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.045,0.075,0.065,1)
-

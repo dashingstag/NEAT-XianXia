@@ -303,15 +303,17 @@ fn run_server(mut world: World, o: &Options) -> Result<(), String> {
     loop {
         if client.is_none() {
             if let Ok((stream, _)) = listener.accept() {
-                let mut c = Client::new(stream, Viewport::full_map(&world))?;
-                // Lane 1 handshake: send Catalog + initial XNV2 entity frame immediately.
-                let cat_bytes = encode_catalog_reply(&world)?;
-                c.send_bytes(&cat_bytes)?;
-                let frame = encode_entity_frame(&world, c.viewport, paused)?;
-                c.send_bytes(&frame)?;
-                c.frame_dirty = false;
-                client = Some(c);
-                last_frame = Instant::now();
+                if let Ok(mut c) = Client::new(stream, Viewport::full_map(&world)) {
+                    // Lane 1 handshake: send Catalog + initial XNV2 entity frame immediately.
+                    // Drop the peer if it disconnects mid-handshake instead of exiting the server.
+                    let cat_bytes = encode_catalog_reply(&world)?;
+                    let frame = encode_entity_frame(&world, c.viewport, paused)?;
+                    if c.send_bytes(&cat_bytes).is_ok() && c.send_bytes(&frame).is_ok() {
+                        c.frame_dirty = false;
+                        client = Some(c);
+                        last_frame = Instant::now();
+                    }
+                }
             }
         }
 

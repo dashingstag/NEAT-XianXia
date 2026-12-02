@@ -24,6 +24,10 @@ var pause_btn: Button
 var paused := true
 var _inspect_timer := 0.0
 var _panel_timer := 0.0
+var run_dir := ""
+var generation := 0
+var _reload_timer := 0.0
+var reload_error := ""
 
 
 func _ready() -> void:
@@ -76,6 +80,19 @@ func _ready() -> void:
 	refresh_btn.pressed.connect(_request_domain_panels)
 	controls.add_child(refresh_btn)
 
+	run_dir = OS.get_environment("XIANXIA_RUN_DIR")
+	if not run_dir.is_empty():
+		var reload_btn := Button.new()
+		reload_btn.text = "Reload build"
+		reload_btn.tooltip_text = "Rebuild the backend and reconnect to a fresh world"
+		reload_btn.pressed.connect(func(): _write_control("reload-request"))
+		controls.add_child(reload_btn)
+		var reload_viewer_btn := Button.new()
+		reload_viewer_btn.text = "Reload viewer"
+		reload_viewer_btn.tooltip_text = "Restart the Godot process (picks up GDScript edits)"
+		reload_viewer_btn.pressed.connect(func(): _write_control("reload-viewer-request"))
+		controls.add_child(reload_viewer_btn)
+
 	var body := HSplitContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(body)
@@ -121,7 +138,30 @@ func _ready() -> void:
 
 	var port_env := OS.get_environment("XIANXIA_PORT")
 	var port := int(port_env) if not port_env.is_empty() else 41234
+	var current := _read_current()
+	if not current.is_empty():
+		port = int(current.get("port", port))
+		generation = int(current.get("generation", 0))
 	client.connect_to("127.0.0.1", port)
+
+
+func _write_control(filename: String) -> void:
+	if run_dir.is_empty():
+		return
+	var f := FileAccess.open(run_dir.path_join(filename), FileAccess.WRITE)
+	if f:
+		f.store_string(str(Time.get_unix_time_from_system()))
+		f.close()
+
+
+func _read_current() -> Dictionary:
+	if run_dir.is_empty():
+		return {}
+	var path := run_dir.path_join("current.json")
+	if not FileAccess.file_exists(path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return parsed if parsed is Dictionary else {}
 
 
 func _process(delta: float) -> void:
@@ -134,6 +174,11 @@ func _process(delta: float) -> void:
 	if client.is_connected and _panel_timer >= 1.0:
 		_panel_timer = 0.0
 		_request_domain_panels()
+	if not run_dir.is_empty():
+		_reload_timer += delta
+		if _reload_timer >= 1.5:
+			_reload_timer = 0.0
+			_poll_supervisor()
 
 
 func _request_domain_panels() -> void:
@@ -143,6 +188,20 @@ func _request_domain_panels() -> void:
 	client.send_command({"command": "get_urban"})
 	client.send_command({"command": "get_countries"})
 	client.send_command({"command": "get_dao_table"})
+
+
+func _poll_supervisor() -> void:
+	var error_path := run_dir.path_join("reload-error")
+	reload_error = FileAccess.get_file_as_string(error_path).strip_edges() if FileAccess.file_exists(error_path) else ""
+	var current := _read_current()
+	if current.is_empty():
+		return
+	var gen := int(current.get("generation", 0))
+	if gen > generation:
+		generation = gen
+		store.reset_world()
+		status_label.text = "Reloading to generation %d..." % gen
+		client.connect_to("127.0.0.1", int(current.get("port", 41234)))
 
 
 func _on_connected() -> void:
@@ -169,10 +228,11 @@ func _on_frame(frame: Dictionary) -> void:
 	paused = bool(frame.get("paused", true))
 	pause_btn.text = "Run" if paused else "Pause"
 	var meta: Dictionary = frame.get("meta", {})
-	status_label.text = "Tick %d · %d alive · %d trades" % [
+	status_label.text = "Tick %d · %d alive · %d trades%s" % [
 		int(frame.get("tick", 0)),
 		int(meta.get("alive_agents", 0)),
 		int(meta.get("total_trades", 0)),
+		" · RELOAD FAILED: " + reload_error.left(120) if not reload_error.is_empty() else "",
 	]
 	map_view.queue_redraw()
 	economy.render(store)

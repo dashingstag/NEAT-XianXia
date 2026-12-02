@@ -96,8 +96,14 @@ def server(binary, folder, checkpoint=None, scenario="protocol"):
                 proc.wait()
 
 
-def connect(port):
-    return socket.create_connection(("127.0.0.1", port), timeout=60)
+def connect(port, retries=1):
+    for attempt in range(retries):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=60)
+        except ConnectionRefusedError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(1)
 
 
 def protocol_suite(run):
@@ -201,6 +207,82 @@ def connection_check(run):
             raise RuntimeError(f"Live viewer smoke check failed. See {run / 'connected-viewer.txt'}")
 
 
+def await_generation(run, want_gen, timeout=180):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = run / "current.json"
+        if current.exists():
+            data = json.loads(current.read_text())
+            if data.get("generation", 0) >= want_gen:
+                return data
+        time.sleep(0.5)
+    raise RuntimeError(f"Supervisor never reached generation {want_gen}")
+
+
+def reload_check(run):
+    """Headless end-to-end fixture for the build-reload supervisor (M6.5).
+
+    Asserts: generation increments across a reload, the new port accepts TCP,
+    the failure path keeps the old server alive and surfaces reload-error."""
+    env = {**os.environ, "XIANXIA_NO_VIEWER": "1", "XIANXIA_PLAYER_DIR": str(run / "player")}
+    proc = subprocess.Popen([sys.executable, "-u", str(ROOT / "tools/dev.py"), "play",
+                             "--scenario", "protocol"], cwd=ROOT, env=env,
+                            stdout=(run / "supervise.log").open("w"), stderr=subprocess.STDOUT)
+    try:
+        # The child creates its own evidence dir; parse it from the log banner.
+        deadline = time.monotonic() + 30
+        child_run = None
+        while time.monotonic() < deadline:
+            log_text = (run / "supervise.log").read_text(errors="replace") if (run / "supervise.log").exists() else ""
+            for line in log_text.splitlines():
+                if line.startswith("Run evidence:"):
+                    child_run = Path(line.split("Run evidence:", 1)[1].strip())
+                    break
+            if child_run is not None:
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(f"Supervisor exited before startup. See {run / 'supervise.log'}")
+            time.sleep(0.3)
+        if child_run is None:
+            raise RuntimeError("Never learned the supervisor's run directory")
+        gen1 = await_generation(child_run, 1)
+        assert gen1["port"] > 0, "generation 1 port missing"
+        with connect(gen1["port"], retries=30):
+            pass
+
+        # Happy path: reload reaches generation 2 on a fresh port.
+        (child_run / "reload-request").write_text(str(time.time()))
+        gen2 = await_generation(child_run, 2)
+        assert gen2["port"] != gen1["port"], "generation 2 must use a fresh port"
+        assert not (child_run / "reload-error").exists(), "unexpected reload-error on happy path"
+        with connect(gen2["port"], retries=30):
+            pass
+
+        # Failure path: poisoned build never kills the running generation.
+        (child_run / "fail-build").write_text("1")
+        (child_run / "reload-request").write_text(str(time.time()))
+        deadline = time.monotonic() + 60
+        while not (child_run / "reload-error").exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError("poisoned build never surfaced reload-error")
+            time.sleep(0.5)
+        still = json.loads((child_run / "current.json").read_text())
+        assert still["generation"] == 2, f"poisoned build advanced the generation: {still}"
+        with connect(gen2["port"], retries=30):
+            pass  # old server survived the failed reload
+        (child_run / "fail-build").unlink()
+        print("reload fixture: generation increment, fresh port, failure survival all verified", flush=True)
+    finally:
+        if (child_run / "fail-build").exists():
+            (child_run / "fail-build").unlink()
+        (child_run / "stop-request").write_text("1")
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
 @contextmanager
 def player_lock(folder):
     # OS releases the lock when the process exits, including after a crash.
@@ -244,6 +326,142 @@ def build_info():
     }
 
 
+def release_binary():
+    name = "sim-runner.exe" if os.name == "nt" else "sim-runner"
+    return (Path(os.getenv("CARGO_TARGET_DIR", ROOT / "sim/target")) / "release" / name).resolve()
+
+
+def spawn_server(binary, run, checkpoint, scenario, tag):
+    """Spawn one backend generation and wait for readiness. Caller owns the lifecycle."""
+    ready = run / f"ready.{tag}.json"
+    if ready.exists():
+        ready.unlink()
+    settings = SCENARIOS[scenario]
+    command = [str(binary), "serve", "--port", "0", "--agents", str(settings["agents"]),
+               "--seed", str(settings["seed"]), "--threads", "2", "--checkpoint", str(checkpoint)]
+    if settings.get("map"):
+        command += ["--map", str(settings["map"])]
+    if Path(checkpoint).is_file():
+        command.append("--load")
+    log = (run / f"backend.{tag}.log").open("w")
+    proc = subprocess.Popen(command, cwd=run, stdout=log, stderr=subprocess.STDOUT,
+                            env={**os.environ, "XIANXIA_READY_FILE": str(ready)},
+                            creationflags=FLAGS)
+    deadline = time.monotonic() + 90
+    while not ready.exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            log.close()
+            raise RuntimeError(f"Backend startup failed. See {run / f'backend.{tag}.log'}")
+        time.sleep(0.05)
+    info = json.loads(ready.read_text())
+    if info["pid"] != proc.pid or proc.poll() is not None:
+        log.close()
+        raise RuntimeError("Unexpected backend readiness record")
+    return proc, info["port"], log
+
+
+def stop_server(proc, log):
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    log.close()
+
+
+def rebuild_release():
+    return subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
+                           str(ROOT / CONFIG["project"]["sim"])],
+                          cwd=ROOT, capture_output=True, text=True, errors="replace")
+
+
+def write_current(run, data):
+    tmp = run / "current.json.tmp"
+    record(tmp, data)
+    os.replace(tmp, run / "current.json")
+
+
+def supervise(run, folder, scenario):
+    """Owns backend generations and the reload control channel for one play session.
+
+    Control channel files in the run directory:
+      reload-request        viewer asks for a backend rebuild + fresh generation
+      reload-viewer-request viewer asks to restart the Godot process itself
+      stop-request          asks the whole session to shut down
+      current.json          supervisor-written {port, generation, commit} for the live backend
+      reload-error          build/boot failure detail; the old generation keeps running
+    """
+    name = "sim-runner.exe" if os.name == "nt" else "sim-runner"
+    binary = backend()  # ensures the release build exists before generation 1
+
+    def start_generation(gen):
+        target = run / f"{Path(name).stem}.gen{gen}{Path(name).suffix}"
+        shutil.copy2(release_binary() if release_binary().exists() else binary, target)
+        checkpoint = folder / "world.snapshot" if gen == 1 else run / f"world.gen{gen}.snapshot"
+        proc, port, log = spawn_server(target, run, checkpoint, scenario, f"gen{gen}")
+        write_current(run, {"port": port, "generation": gen,
+                            "commit": build_info().get("commit", "")})
+        return proc, port, log
+
+    generation = 1
+    proc, port, log = start_generation(generation)
+    viewer_env = {**os.environ, "XIANXIA_PORT": str(port), "XIANXIA_RUN_DIR": str(run),
+                  "XIANXIA_BUILD_INFO": json.dumps(build_info())}
+    viewer_command = [godot(), "--path", ROOT / "viewer", "--log-file", run / "viewer.log"]
+    headless = os.getenv("XIANXIA_NO_VIEWER")
+    godot_proc = None if headless else subprocess.Popen(viewer_command, env=viewer_env)
+
+    def stop_viewer():
+        if godot_proc is not None and godot_proc.poll() is None:
+            godot_proc.terminate()
+            try:
+                godot_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                godot_proc.kill()
+                godot_proc.wait()
+
+    rc = 0
+    try:
+        while True:
+            if godot_proc is not None and godot_proc.poll() is not None:
+                rc = godot_proc.returncode or 0
+                return rc
+            if (run / "stop-request").exists():
+                (run / "stop-request").unlink()
+                return 0
+            if (run / "reload-viewer-request").exists():
+                (run / "reload-viewer-request").unlink()
+                if godot_proc is not None:
+                    stop_viewer()
+                    godot_proc = subprocess.Popen(viewer_command, env=viewer_env)
+            if (run / "reload-request").exists():
+                (run / "reload-request").unlink()
+                build = rebuild_release()
+                if (run / "fail-build").exists():  # test hook: simulate a broken build
+                    build = subprocess.CompletedProcess([], 1, "", "simulated build failure (fail-build marker)")
+                if build.returncode != 0:
+                    tail = (build.stderr or build.stdout or "build failed")[-2000:]
+                    (run / "reload-error").write_text(tail, encoding="utf-8")
+                else:
+                    try:
+                        nproc, nport, nlog = start_generation(generation + 1)
+                    except RuntimeError as exc:
+                        (run / "reload-error").write_text(str(exc), encoding="utf-8")
+                    else:
+                        stop_server(proc, log)
+                        proc, port, log = nproc, nport, nlog
+                        generation += 1
+                        if (run / "reload-error").exists():
+                            (run / "reload-error").unlink()
+                        viewer_env["XIANXIA_PORT"] = str(port)
+            time.sleep(1)
+    finally:
+        stop_server(proc, log)
+        stop_viewer()
+
+
 def play(run, scenario="founders", fresh=False):
     folder = run / "player" if fresh else Path(
         os.getenv("XIANXIA_PLAYER_DIR", Path.home() / ".xianxia-handoff")
@@ -252,11 +470,7 @@ def play(run, scenario="founders", fresh=False):
     if fresh:
         print(f"Fresh game profile: {folder}", flush=True)
     with player_lock(folder):
-        binary = Path(shutil.copy2(backend(), run))
-        with server(binary, run, folder / "world.snapshot", scenario) as port:
-            subprocess.run([godot(), "--path", ROOT / "viewer", "--log-file", run / "viewer.log"],
-                           env={**os.environ, "XIANXIA_PORT": str(port),
-                                "XIANXIA_BUILD_INFO": json.dumps(build_info())}, check=True)
+        supervise(run, folder, scenario)
 
 
 def package(run):
@@ -325,7 +539,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     tests = sub.add_parser("test")
-    tests.add_argument("suite", choices=["fmt", "sim", "viewer", "connection", "protocol", "replay", "isolation", "labs", "world", "all"])
+    tests.add_argument("suite", choices=["fmt", "sim", "viewer", "connection", "protocol", "replay", "isolation", "labs", "world", "reload", "all"])
     for name in ["doctor", "package"]:
         sub.add_parser(name)
     play_command = sub.add_parser("play")
@@ -394,9 +608,10 @@ def main():
                 "isolation": lambda: isolation(run),
                 "replay": lambda: replay(run),
                 "protocol": lambda: protocol_suite(run),
+                "reload": lambda: reload_check(run),
             }
             # Issue #104: `sim` already runs all sim-core tests; omit redundant `world` from `all`.
-            all_order = ["fmt", "sim", "labs", "viewer", "connection", "isolation", "replay", "protocol"]
+            all_order = ["fmt", "sim", "labs", "viewer", "connection", "isolation", "replay", "protocol", "reload"]
             for name in all_order if args.suite == "all" else [args.suite]:
                 suites[name]()
         elif args.command == "bench":

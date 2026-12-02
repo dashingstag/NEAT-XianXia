@@ -203,6 +203,18 @@ func _draw() -> void:
 			var tcol := Color(0.56, 0.45, 0.30, 0.25 + tint * 0.55)
 			draw_rect(Rect2(tpos - Vector2(trail_px * 0.5, trail_px * 0.5), Vector2(trail_px, trail_px)), tcol, true)
 
+	# Ships (M10): hull-colored rotated squares, white rim when sailing with passengers.
+	for sh in meta.get("ships", []):
+		var shpos := world_to_screen(Vector2(float(sh["x"]), float(sh["y"])))
+		var sz := maxf(7.0 * zoom, 3.0)
+		var hull := Color(0.62, 0.44, 0.24, 0.95)
+		if bool(sh.get("sailing", false)):
+			hull = Color(0.72, 0.52, 0.28, 0.95)
+		var r := Rect2(shpos - Vector2(sz * 0.5, sz * 0.5), Vector2(sz, sz))
+		draw_rect(r, hull, true)
+		if int(sh.get("passengers", 0)) > 0:
+			draw_rect(r, Color(0.95, 0.92, 0.8, 0.9), false, 1.5)
+
 	# Resource patches (catalog texture with procedural fallback).
 	for p in meta.get("patches", []):
 		var pos := world_to_screen(Vector2(float(p["x"]), float(p["y"])))

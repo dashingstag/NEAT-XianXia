@@ -22,7 +22,7 @@ use sim_core::{
     roads::Roads,
     scheduler::ChunkScheduler,
     spatial::SpatialGrid,
-    urban::Urban,
+    urban::{Ferries, Urban},
     Statistics, World,
 };
 use std::{
@@ -193,6 +193,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("qi", 1, &world.qi)?;
     archive.insert_postcard("directives", 1, &world.directives)?;
     archive.insert_postcard("roads", 1, &world.roads)?;
+    archive.insert_postcard("ships", 1, &world.ferries)?;
     archive.encode_bytes()
 }
 
@@ -228,6 +229,9 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let directives: Directives = archive.take_postcard("directives", 1)?.unwrap_or_default();
     let mut roads: Roads = archive.take_postcard("roads", 1)?.unwrap_or_default();
     roads.ensure_dims(&map_chunk.map);
+    // M10: additive optional ships chunk — pre-M10 saves have no ferry runtime, which
+    // correctly defaults to all-docked ships that re-plan routes deterministically.
+    let ferries: Ferries = archive.take_postcard("ships", 1)?.unwrap_or_default();
     let scheduler = ChunkScheduler::for_map_size(map_chunk.map.spec.size);
     let nav = NavGrid::from_map(&map_chunk.map, &catalog);
 
@@ -253,6 +257,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         qi,
         directives,
         roads,
+        ferries,
         scheduler,
         stats: meta.stats,
         events: EventQueue::default(),
@@ -286,6 +291,13 @@ pub fn load_world(path: &Path) -> Result<World, String> {
 mod tests {
     use super::*;
     use sim_core::map::MapSize;
+
+    fn w_test_fixture_ports(w: &mut World) {
+        // Two ports on walkable shore-ish positions near market 0 — enough for ships to sail.
+        let (mx, my) = (w.economy.markets[0].x, w.economy.markets[0].y);
+        w.urban.build_port(0, mx, my);
+        w.urban.build_port(0, mx + 120.0, my);
+    }
 
     #[test]
     fn save_load_replays_bit_for_bit() {
@@ -386,6 +398,44 @@ mod tests {
             resumed.step(false);
         }
         assert_eq!(continuous.state_digest(), resumed.state_digest());
+    }
+
+    #[test]
+    fn ships_chunk_roundtrips_ferry_runtime_and_missing_chunk_defaults() {
+        use sim_core::urban::{FerryLeg, ShipState};
+        let mut world = World::new(24, 42, MapSize::Classic).unwrap();
+        // Found two ports so ships sail; inject ferry runtime + a passenger leg.
+        w_test_fixture_ports(&mut world);
+        for _ in 0..400 {
+            world.step(false);
+        }
+        assert!(
+            !world.ferries.runtime.is_empty(),
+            "fixture must produce ferry runtime for meaningful coverage"
+        );
+        let bytes = encode_world(&world).unwrap();
+        let mut resumed = decode_world(&bytes).unwrap();
+        assert_eq!(world.ferries, resumed.ferries);
+        let mut continuous = world;
+        for _ in 0..80 {
+            continuous.step(false);
+            resumed.step(false);
+        }
+        assert_eq!(continuous.state_digest(), resumed.state_digest());
+
+        // Pre-M10 save (no ships chunk): defaults to empty runtime; ships re-plan
+        // routes deterministically and the world continues cleanly.
+        let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
+        archive.chunks.remove("ships");
+        let patched = archive.encode_bytes().unwrap();
+        let mut legacy = decode_world(&patched).unwrap();
+        assert!(legacy.ferries.runtime.is_empty());
+        assert!(legacy.ferries.legs.is_empty());
+        for _ in 0..80 {
+            legacy.step(false);
+        }
+        legacy.check_invariants().unwrap();
+        let _ = (ShipState::Docked, FerryLeg::Waiting { port: 0 });
     }
 
     #[test]

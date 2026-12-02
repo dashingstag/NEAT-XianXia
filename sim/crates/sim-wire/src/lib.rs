@@ -284,6 +284,18 @@ pub fn encode_entity_frame(
         "buildings": buildings,
         "trail_cell_size": world.roads.cell_size,
         "trail_hotspots": world.roads.visible_hotspots(512),
+        "ships": world.urban.ships.iter().map(|sh| {
+            let rt = world.ferries.runtime.get(&sh.id);
+            serde_json::json!({
+                "id": sh.id,
+                "x": sh.x,
+                "y": sh.y,
+                "home_port": sh.home_port,
+                "trips": sh.trips_completed,
+                "sailing": rt.map(|r| r.state == sim_core::urban::ShipState::Sailing).unwrap_or(false),
+                "passengers": rt.map(|r| r.passengers.len()).unwrap_or(0),
+            })
+        }).collect::<Vec<_>>(),
     });
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
 

@@ -62,6 +62,9 @@ pub struct WaterBlock {
     pub hits: u32,
 }
 
+/// Static ship registry record — original urban.v1 shape, unchanged for save compat.
+/// Ferry runtime state (state machine, route, passengers) lives in `Ferries`,
+/// persisted in the additive optional `ships.v1` chunk (M10).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Ship {
     pub id: u32,
@@ -69,6 +72,54 @@ pub struct Ship {
     pub x: f32,
     pub y: f32,
     pub trips_completed: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub enum ShipState {
+    #[default]
+    Docked,
+    Sailing,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShipRuntime {
+    #[serde(default)]
+    pub state: ShipState,
+    #[serde(default)]
+    pub dest_port: Option<u32>,
+    #[serde(default)]
+    pub wait_ticks: u32,
+    /// Agent ids currently aboard (M10 ferry passengers).
+    #[serde(default)]
+    pub passengers: Vec<u32>,
+}
+
+/// An agent's ferry journey leg (M10). Agents do not resume a memorized intent after
+/// disembarking — their NEAT brain re-decides from current needs, which reproducibly
+/// reconstructs cross-water intent because needs persist through the ride.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum FerryLeg {
+    /// Travelling overland toward the departure port.
+    ToPort { port: u32 },
+    /// Waiting at the port for a docked ship with capacity.
+    Waiting { port: u32 },
+    /// Aboard a ship; disembarks when it docks anywhere other than `boarded_port`.
+    Aboard { ship: u32, boarded_port: u32 },
+}
+
+/// Ferry runtime state keyed by ship id — additive optional `ships.v1` chunk.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Ferries {
+    pub runtime: std::collections::BTreeMap<u32, ShipRuntime>,
+    /// Active ferry journey legs keyed by agent id.
+    #[serde(default)]
+    pub legs: std::collections::BTreeMap<u32, FerryLeg>,
+}
+
+impl Ferries {
+    pub fn runtime_for(&mut self, ship_id: u32) -> &mut ShipRuntime {
+        self.runtime.entry(ship_id).or_default()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -234,6 +285,109 @@ impl Urban {
             trips_completed: 0,
         });
         port_id
+    }
+
+    /// Per-tick ship sailing: deterministic docked-wait, route selection (nearest other
+    /// port, ties by lower port id), water-constrained movement with fixed deflection
+    /// order, arrival within docking radius. Ships never cross land: a candidate step
+    /// must end in non-walkable water unless the ship is currently beached.
+    pub fn step_ships(
+        &mut self,
+        ferries: &mut Ferries,
+        map: &crate::map::WorldMap,
+        speed: f32,
+        dock_wait: u32,
+    ) {
+        const DOCK_RADIUS: f32 = 28.0;
+        const DEFLECTIONS: &[f32] = &[0.0, 0.5, -0.5, 1.0, -1.0, 1.57, -1.57];
+        let ports: Vec<(u32, f32, f32)> = self
+            .buildings
+            .iter()
+            .filter(|b| b.kind == BuildingKind::Port)
+            .map(|b| (b.id, b.x, b.y))
+            .collect();
+        if ports.len() < 2 {
+            return;
+        }
+        for ship in &mut self.ships {
+            let rt = ferries.runtime_for(ship.id).clone();
+            let mut rt = rt;
+            match rt.state {
+                ShipState::Docked => {
+                    rt.wait_ticks += 1;
+                    if rt.wait_ticks >= dock_wait {
+                        let mut best: Option<(u32, f32)> = None;
+                        for &(pid, px, py) in &ports {
+                            if pid == ship.home_port {
+                                continue;
+                            }
+                            let d = (px - ship.x).hypot(py - ship.y);
+                            let better = match best {
+                                None => true,
+                                Some((bp, bd)) => {
+                                    d < bd - 1e-4 || ((d - bd).abs() < 1e-4 && pid < bp)
+                                }
+                            };
+                            if better {
+                                best = Some((pid, d));
+                            }
+                        }
+                        if let Some((pid, _)) = best {
+                            rt.dest_port = Some(pid);
+                            rt.state = ShipState::Sailing;
+                            rt.wait_ticks = 0;
+                        }
+                    }
+                }
+                ShipState::Sailing => {
+                    let Some(dest) = rt.dest_port else {
+                        rt.state = ShipState::Docked;
+                        ferries.runtime.insert(ship.id, rt);
+                        continue;
+                    };
+                    let target = ports.iter().find(|&&(pid, _, _)| pid == dest).copied();
+                    let Some((_, tx, ty)) = target else {
+                        rt.state = ShipState::Docked;
+                        rt.dest_port = None;
+                        ferries.runtime.insert(ship.id, rt);
+                        continue;
+                    };
+                    let dist = (tx - ship.x).hypot(ty - ship.y);
+                    if dist <= DOCK_RADIUS {
+                        ship.home_port = dest;
+                        rt.dest_port = None;
+                        rt.state = ShipState::Docked;
+                        rt.wait_ticks = 0;
+                        ship.trips_completed += 1;
+                    } else {
+                        let base = (ty - ship.y).atan2(tx - ship.x);
+                        let beached = map.is_walkable(ship.x, ship.y);
+                        let mut moved = false;
+                        for &off in DEFLECTIONS {
+                            let ang = base + off;
+                            let nx = ship.x + ang.cos() * speed;
+                            let ny = ship.y + ang.sin() * speed;
+                            let (nx, ny) = map.clamp_pos(nx, ny);
+                            // Water-only movement unless escaping a beached position.
+                            if beached || !map.is_walkable(nx, ny) {
+                                ship.x = nx;
+                                ship.y = ny;
+                                moved = true;
+                                break;
+                            }
+                        }
+                        if !moved {
+                            rt.wait_ticks = rt.wait_ticks.saturating_add(1);
+                        }
+                        // Passengers ride with the ship.
+                        for &agent in &rt.passengers {
+                            let _ = agent; // positions synced by the world ferry step (M10 phase 2)
+                        }
+                    }
+                }
+            }
+            ferries.runtime.insert(ship.id, rt);
+        }
     }
 
     /// Record daytime foot traffic on a 64-unit cell; high-traffic cells graduate into roads.

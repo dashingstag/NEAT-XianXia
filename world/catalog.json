@@ -89,6 +89,7 @@
       { "tier": "town", "name": "Town", "min_population": 30, "min_homes": 3, "min_shops": 3, "min_workshops": 3 }
     ],
     "gazette_copper": 500,
-    "lease_review_copper": 100
+    "lease_review_copper": 100,
+    "trail_speed_bonus": 0.18
   }
 }

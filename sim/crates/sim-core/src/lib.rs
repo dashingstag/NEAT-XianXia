@@ -17,6 +17,7 @@ pub mod guild;
 pub mod map;
 pub mod nav;
 pub mod qi;
+pub mod roads;
 pub mod scheduler;
 pub mod spatial;
 pub mod urban;
@@ -34,6 +35,7 @@ use nav::{NavGrid, NavStep};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
 use qi::QiSystem;
 use rayon::prelude::*;
+use roads::Roads;
 use scheduler::ChunkScheduler;
 use serde::{Deserialize, Serialize};
 use sim_catalog::{ActionId, Catalog, GoodId};
@@ -105,6 +107,7 @@ pub struct World {
     pub guild: GuildSystem,
     pub countries: Countries,
     pub qi: QiSystem,
+    pub roads: Roads,
     pub scheduler: ChunkScheduler,
     pub stats: Statistics,
     pub events: EventQueue,
@@ -234,6 +237,7 @@ impl World {
         let qi = QiSystem::seed_for_world(seed, &map, agent_count);
         let scheduler = ChunkScheduler::for_map_size(size);
         let nav = NavGrid::from_map(&map, &catalog);
+        let roads = Roads::for_map(&map);
 
         let mut world = Self {
             seed,
@@ -255,6 +259,7 @@ impl World {
             guild,
             countries,
             qi,
+            roads,
             scheduler,
             stats: Statistics::default(),
             events: EventQueue::default(),
@@ -537,13 +542,21 @@ impl World {
                         self.urban.report_water_block(self.agents.home[i], bx, by);
                         continue;
                     }
-                    let speed = base_speed * scale * eff_mult;
+                    let trail_bonus =
+                        self.roads
+                            .speed_bonus_at(ax, ay, self.catalog.rules.trail_speed_bonus);
+                    let speed = base_speed * scale * (eff_mult * trail_bonus).min(1.30);
                     let nx = ax + (dx / wdist) * speed.min(wdist);
                     let ny = ay + (dy / wdist) * speed.min(wdist);
                     let (cx, cy) = self.map.clamp_pos(nx, ny);
                     if self.map.is_walkable(cx, cy) {
                         self.agents.x[i] = cx;
                         self.agents.y[i] = cy;
+                        // M9: deposit foot traffic once per coarse-cell entry (per-distance
+                        // wear, speed-independent), day or night — walking wears the path.
+                        if self.roads.cell_index(cx, cy) != self.roads.cell_index(ax, ay) {
+                            self.roads.deposit(cx, cy);
+                        }
                         if (6.0..20.0).contains(&self.hour_of_day()) {
                             self.urban.record_daytime_traffic(cx, cy);
                         }
@@ -981,6 +994,10 @@ impl World {
     }
 
     fn phase_economy_and_urban(&mut self) {
+        // M9: trail decay runs once per day boundary — the natural solve slot.
+        if self.tick % TICKS_PER_DAY == 0 {
+            self.roads.decay_step();
+        }
         if self.tick % 20 == 0 {
             for idx in 0..self.economy.markets.len() {
                 self.economy.markets[idx].update_prices();
@@ -1236,6 +1253,13 @@ impl World {
         mix(&mut h, self.countries.membership.len() as u64);
         mix(&mut h, self.countries.total_treasury_coins());
         mix(&mut h, self.qi.rumours_shared);
+        // M9: trail field affects movement speed — digest it so save/load roundtrips
+        // and replay comparisons catch any loss or divergence. BTreeMap order is deterministic.
+        mix(&mut h, self.roads.trails.len() as u64);
+        for (&cell, &intensity) in &self.roads.trails {
+            mix(&mut h, cell as u64);
+            mix(&mut h, intensity.to_bits() as u64);
+        }
         for m in &self.economy.markets {
             mix(&mut h, m.coins);
             for &s in &m.stock {
@@ -1615,6 +1639,85 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m9_trails_emerge_concentrated_grant_speed_bonus_and_stay_conserved() {
+        // --- Emergence: two in-game days of natural traffic wear visible but sparse trails.
+        let mut w = World::new(32, 42, MapSize::Classic).unwrap();
+        for _ in 0..6000 {
+            w.step(false);
+        }
+        let visible = w.roads.visible_footpath_count();
+        assert!(
+            visible > 0,
+            "two days of town traffic must wear at least one visible trail cell"
+        );
+        let total_cells = (w.roads.cols * w.roads.rows) as f32;
+        assert!(
+            (visible as f32) < total_cells * 0.25,
+            "trails must be corridors, not everywhere: {visible} of {total_cells}"
+        );
+        // Hotspots anchor near traffic endpoints (markets or resource patches), not wilderness.
+        let spots = w.roads.visible_hotspots(8);
+        assert!(!spots.is_empty());
+        let (hx, hy) = (spots[0][0], spots[0][1]);
+        let near_endpoint = w
+            .economy
+            .markets
+            .iter()
+            .map(|m| (m.x, m.y))
+            .chain(w.economy.patches.iter().map(|p| (p.x, p.y)))
+            .any(|(ex, ey)| (hx - ex).hypot(hy - ey) < 700.0);
+        assert!(
+            near_endpoint,
+            "top trail hotspot ({hx},{hy}) must anchor near inhabited traffic"
+        );
+        // The catalog bonus is available at the hotspot within its documented cap.
+        let bonus = w
+            .roads
+            .speed_bonus_at(hx, hy, w.catalog.rules.trail_speed_bonus);
+        assert!(bonus > 1.0, "visible trail must grant speed bonus");
+        assert!(bonus <= 1.0 + w.catalog.rules.trail_speed_bonus + 1e-6);
+        w.check_invariants().unwrap();
+
+        // --- Coupling: trail speed bonus measurably increases travel speed (A/B by seed).
+        // Diagnosis showed a hungry agent placed 200u from the market forages with a stable
+        // action/target and walks sustainedly. Saturate all trail cells near its start so the
+        // trailed run moves on-trail wherever it goes; compare displacement after 50 ticks.
+        fn journey_disp(saturate: bool) -> f32 {
+            let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+            let sx = w.economy.markets[0].x + 200.0;
+            let sy = w.economy.markets[0].y;
+            assert!(w.map.is_walkable(sx, sy), "fixture start must be walkable");
+            w.agents.x[0] = sx;
+            w.agents.y[0] = sy;
+            if saturate {
+                // Pre-wear every trail cell within 400u of the start, as sustained traffic would.
+                for idx in 0..(w.roads.cols * w.roads.rows) {
+                    let (cx, cy) = w.roads.cell_center(idx);
+                    if (cx - sx).hypot(cy - sy) <= 400.0 {
+                        w.roads.trails.insert(idx, 1.0);
+                    }
+                }
+            }
+            for _ in 0..50u64 {
+                w.agents.hunger[0] = 55.0;
+                w.agents.energy[0] = 90.0;
+                w.step(false);
+            }
+            (w.agents.x[0] - sx).hypot(w.agents.y[0] - sy)
+        }
+        let baseline = journey_disp(false);
+        let trailed = journey_disp(true);
+        assert!(
+            baseline > 30.0,
+            "probe agent must actually travel for a meaningful measurement: {baseline}"
+        );
+        assert!(
+            trailed > baseline * 1.04,
+            "saturated trails must measurably speed travel: baseline {baseline}, trailed {trailed}"
+        );
     }
 
     #[test]

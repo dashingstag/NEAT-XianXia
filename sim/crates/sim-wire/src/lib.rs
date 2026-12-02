@@ -156,6 +156,12 @@ pub fn encode_map_layers_reply(world: &World, include_terrain: bool) -> Result<V
             "elevation": base64_encode(&raster.elevation),
             "qi": base64_encode(&raster.qi),
         });
+        layers["trails"] = json!({
+            "cols": world.roads.cols,
+            "rows": world.roads.rows,
+            "cell": world.roads.cell_size,
+            "intensity": base64_encode(&world.roads.raster_bytes()),
+        });
     }
     encode_control(&json!({
         "ok": true,
@@ -247,6 +253,8 @@ pub fn encode_entity_frame(
         "explored_chunks": world.explored.visited_chunks.len(),
         "markets": markets,
         "patches": patches,
+        "trail_cell_size": world.roads.cell_size,
+        "trail_hotspots": world.roads.visible_hotspots(512),
     });
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
 

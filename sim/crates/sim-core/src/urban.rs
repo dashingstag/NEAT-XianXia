@@ -94,10 +94,26 @@ pub struct ShipRuntime {
     pub passengers: Vec<u32>,
 }
 
+/// An agent's ferry journey leg (M10). Agents do not resume a memorized intent after
+/// disembarking — their NEAT brain re-decides from current needs, which reproducibly
+/// reconstructs cross-water intent because needs persist through the ride.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum FerryLeg {
+    /// Travelling overland toward the departure port.
+    ToPort { port: u32 },
+    /// Waiting at the port for a docked ship with capacity.
+    Waiting { port: u32 },
+    /// Aboard a ship; disembarks when it docks anywhere other than `boarded_port`.
+    Aboard { ship: u32, boarded_port: u32 },
+}
+
 /// Ferry runtime state keyed by ship id — additive optional `ships.v1` chunk.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Ferries {
     pub runtime: std::collections::BTreeMap<u32, ShipRuntime>,
+    /// Active ferry journey legs keyed by agent id.
+    #[serde(default)]
+    pub legs: std::collections::BTreeMap<u32, FerryLeg>,
 }
 
 impl Ferries {

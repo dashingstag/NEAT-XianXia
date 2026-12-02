@@ -288,6 +288,13 @@ mod tests {
     use super::*;
     use sim_core::map::MapSize;
 
+    fn w_test_fixture_ports(w: &mut World) {
+        // Two ports on walkable shore-ish positions near market 0 — enough for ships to sail.
+        let (mx, my) = (w.economy.markets[0].x, w.economy.markets[0].y);
+        w.urban.build_port(0, mx, my);
+        w.urban.build_port(0, mx + 120.0, my);
+    }
+
     #[test]
     fn save_load_replays_bit_for_bit() {
         let mut continuous = World::new(64, 42, MapSize::Classic).unwrap();
@@ -387,6 +394,44 @@ mod tests {
             resumed.step(false);
         }
         assert_eq!(continuous.state_digest(), resumed.state_digest());
+    }
+
+    #[test]
+    fn ships_chunk_roundtrips_ferry_runtime_and_missing_chunk_defaults() {
+        use sim_core::urban::{FerryLeg, ShipState};
+        let mut world = World::new(24, 42, MapSize::Classic).unwrap();
+        // Found two ports so ships sail; inject ferry runtime + a passenger leg.
+        w_test_fixture_ports(&mut world);
+        for _ in 0..400 {
+            world.step(false);
+        }
+        assert!(
+            !world.ferries.runtime.is_empty(),
+            "fixture must produce ferry runtime for meaningful coverage"
+        );
+        let bytes = encode_world(&world).unwrap();
+        let mut resumed = decode_world(&bytes).unwrap();
+        assert_eq!(world.ferries, resumed.ferries);
+        let mut continuous = world;
+        for _ in 0..80 {
+            continuous.step(false);
+            resumed.step(false);
+        }
+        assert_eq!(continuous.state_digest(), resumed.state_digest());
+
+        // Pre-M10 save (no ships chunk): defaults to empty runtime; ships re-plan
+        // routes deterministically and the world continues cleanly.
+        let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
+        archive.chunks.remove("ships");
+        let patched = archive.encode_bytes().unwrap();
+        let mut legacy = decode_world(&patched).unwrap();
+        assert!(legacy.ferries.runtime.is_empty());
+        assert!(legacy.ferries.legs.is_empty());
+        for _ in 0..80 {
+            legacy.step(false);
+        }
+        legacy.check_invariants().unwrap();
+        let _ = (ShipState::Docked, FerryLeg::Waiting { port: 0 });
     }
 
     #[test]

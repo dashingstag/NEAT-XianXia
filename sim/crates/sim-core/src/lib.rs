@@ -1272,14 +1272,42 @@ impl World {
                 })
                 .map(|sh| sh.id);
             if let Some(ship) = ship {
-                self.ferries.runtime_for(ship).passengers.push(agent);
-                self.ferries.legs.insert(
-                    agent,
-                    urban::FerryLeg::Aboard {
-                        ship,
-                        boarded_port: port,
-                    },
-                );
+                // M10 fares: boarding costs ferry_fare_copper, paid to the market
+                // operating the boarding port. Agents who cannot pay give up the
+                // crossing — the same fallback as when no ferry exists.
+                let idx = agent as usize;
+                let fare = self.catalog.rules.ferry_fare_copper;
+                let port_market = self
+                    .urban
+                    .buildings
+                    .iter()
+                    .find(|b| b.id == port)
+                    .map(|b| b.market);
+                let paid = if fare == 0 {
+                    true
+                } else if idx < self.agents.len() && self.agents.coins[idx] >= fare {
+                    self.agents.coins[idx] -= fare;
+                    if let Some(mi) = port_market {
+                        if let Some(m) = self.economy.markets.get_mut(mi as usize) {
+                            m.coins += fare;
+                        }
+                    }
+                    true
+                } else {
+                    false
+                };
+                if paid {
+                    self.ferries.runtime_for(ship).passengers.push(agent);
+                    self.ferries.legs.insert(
+                        agent,
+                        urban::FerryLeg::Aboard {
+                            ship,
+                            boarded_port: port,
+                        },
+                    );
+                } else {
+                    self.ferries.legs.remove(&agent);
+                }
             }
         }
 
@@ -2045,6 +2073,101 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    /// Scan for a scan-verified water band; shared by M10 fixtures.
+    fn find_water_band_shores(w: &World) -> Option<((f32, f32), (f32, f32))> {
+        for gy in (64..1856).step_by(16) {
+            let y = gy as f32;
+            let mut x = 64.0f32;
+            while x < 2900.0 {
+                if w.map.is_walkable(x, y) {
+                    let run_start = x;
+                    while x < 2900.0 && w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let a = (x - 8.0, y);
+                    let water_start = x;
+                    while x < 2900.0 && !w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let water_w = x - water_start;
+                    if (60.0..400.0).contains(&water_w)
+                        && w.map.is_walkable(x, y)
+                        && x - run_start > 32.0
+                    {
+                        return Some((a, (x + 8.0, y)));
+                    }
+                } else {
+                    x += 16.0;
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn m10_ferry_fares_flow_to_port_market_and_broke_agents_cannot_board() {
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+        let port_a = w.urban.build_port(0, ax, ay);
+        w.urban.build_port(0, bx, by);
+        let fare = w.catalog.rules.ferry_fare_copper;
+        assert!(fare > 0, "catalog must price the ferry");
+
+        // Agent 0 can pay; agent 1 is broke. Coin amounts are set by conserved
+        // transfer through the market treasury — direct injection would violate
+        // the ledger (initial+minted must equal coins in circulation).
+        let need = fare + 5;
+        let cur0 = w.agents.coins[0];
+        let m0 = &mut w.economy.markets[0];
+        m0.coins += cur0;
+        w.agents.coins[0] = 0;
+        m0.coins -= need;
+        w.agents.coins[0] = need;
+        let cur1 = w.agents.coins[1];
+        w.economy.markets[0].coins += cur1;
+        w.agents.coins[1] = 0;
+        w.agents.x[0] = ax - 20.0;
+        w.agents.y[0] = ay;
+        w.agents.x[1] = ax - 20.0;
+        w.agents.y[1] = ay;
+        w.ferries
+            .legs
+            .insert(0, crate::urban::FerryLeg::ToPort { port: port_a });
+        w.ferries
+            .legs
+            .insert(1, crate::urban::FerryLeg::ToPort { port: port_a });
+        let market_coins_before = w.economy.markets[0].coins;
+        let mut paid_boarded = false;
+        let mut broke_gave_up = false;
+        for _ in 0..900 {
+            w.step(false);
+            if matches!(
+                w.ferries.legs.get(&0),
+                Some(crate::urban::FerryLeg::Aboard { .. })
+            ) {
+                paid_boarded = true;
+            }
+            if w.ferries.legs.get(&1).is_none() {
+                broke_gave_up = true;
+            }
+            if paid_boarded && broke_gave_up {
+                break;
+            }
+        }
+        assert!(paid_boarded, "paying agent must board");
+        assert!(broke_gave_up, "broke agent's leg must cancel, never board");
+        assert!(
+            w.agents.coins[0] <= 5,
+            "fare deducted from the paying agent: coins {}",
+            w.agents.coins[0]
+        );
+        assert!(
+            w.economy.markets[0].coins >= market_coins_before + fare,
+            "fare must flow into the port market treasury"
+        );
+        w.check_invariants().unwrap();
     }
 
     #[test]

@@ -127,7 +127,7 @@ func _gui_input(event: InputEvent) -> void:
 			viewport_changed.emit(current_world_rect())
 			queue_redraw()
 		elif _left_pressed:
-			var dist := event.position.distance_to(_left_press_pos)
+			var dist: float = Vector2(event.position).distance_to(_left_press_pos)
 			if not _dragging_path and dist >= DRAG_THRESHOLD_PX:
 				if store != null and int(store.selected_agent) >= 0:
 					_dragging_path = true

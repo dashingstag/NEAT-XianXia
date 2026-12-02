@@ -177,6 +177,9 @@ fn default_ship_dock_wait() -> u32 {
     240
 }
 
+fn default_ferry_fare() -> u64 {
+    2
+}
 fn default_ship_capacity() -> u32 {
     8
 }
@@ -193,6 +196,8 @@ pub struct WorldRules {
     pub ship_speed: f32,
     #[serde(default = "default_ship_dock_wait")]
     pub ship_dock_wait_ticks: u32,
+    #[serde(default = "default_ferry_fare")]
+    pub ferry_fare_copper: u64,
     #[serde(default = "default_ship_capacity")]
     pub ship_capacity: u32,
 }

@@ -180,6 +180,9 @@ fn run_soak(o: &Options) -> Result<(), String> {
             "trades": w.economy.total_trades,
             "gathers": w.economy.total_gathers,
             "explored_chunks": w.explored.visited_chunks.len(),
+            "ports": w.urban.buildings.iter().filter(|b| b.kind == sim_core::urban::BuildingKind::Port).count(),
+            "ferry_trips": w.urban.ships.iter().map(|sh| sh.trips_completed).sum::<u32>(),
+            "ferry_passengers_now": w.ferries.runtime.values().map(|rt| rt.passengers.len()).sum::<usize>(),
             "digest": format!("{:016x}", w.state_digest()),
         }));
     }

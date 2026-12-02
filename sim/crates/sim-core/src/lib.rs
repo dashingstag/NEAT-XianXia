@@ -528,6 +528,45 @@ impl World {
             if scale <= 0.0 {
                 continue;
             }
+            // M10 swimming: positional state — an agent standing in water IS swimming,
+            // no serialized state needed. Swimming is committed transit: the agent
+            // paddles straight toward their destination at reduced speed, burning
+            // energy fast; at exhaustion the water starts taking health instead.
+            // Death (when it comes) is the ordinary health<=0 mortality path, so
+            // outcomes are deterministic arithmetic — stronger than reproducible rolls.
+            if !self.map.is_walkable(self.agents.x[i], self.agents.y[i]) {
+                // Directives steer the swim too — player intent survives the plunge.
+                let critical_need = self.agents.hunger[i] > 85.0
+                    || self.agents.health[i] < 25.0
+                    || self.agents.energy[i] < 10.0;
+                let dest = self
+                    .directives
+                    .active_target(i as u32, self.tick, critical_need)
+                    .or_else(|| {
+                        self.resolve_destination(i, self.agents.action[i], self.agents.target[i])
+                    });
+                if let Some((tx, ty)) = dest {
+                    let ax = self.agents.x[i];
+                    let ay = self.agents.y[i];
+                    let dx = tx - ax;
+                    let dy = ty - ay;
+                    let dist = dx.hypot(dy);
+                    if dist > 1e-4 {
+                        let speed = base_speed * scale * 0.35;
+                        let step = speed.min(dist);
+                        let (cx, cy) = self
+                            .map
+                            .clamp_pos(ax + (dx / dist) * step, ay + (dy / dist) * step);
+                        self.agents.x[i] = cx;
+                        self.agents.y[i] = cy;
+                    }
+                }
+                self.agents.energy[i] = (self.agents.energy[i] - 1.2).max(0.0);
+                if self.agents.energy[i] <= 5.0 {
+                    self.agents.health[i] = (self.agents.health[i] - 1.5).max(0.0);
+                }
+                continue;
+            }
             // M7 bounded player directive: overrides non-critical movement while active,
             // yielding automatically to critical survival needs (starvation, collapse, low health).
             let critical_need = self.agents.hunger[i] > 85.0
@@ -711,8 +750,24 @@ impl World {
                                     continue;
                                 }
                             }
-                            self.agents.action[i] = ActionId::REST;
-                            self.agents.target[i] = self.agents.home[i];
+                            // M10 swimming risk: with no ferry option, desperate and fit
+                            // agents risk the swim — stepping straight at the destination
+                            // even into water. Once in water the positional swimming
+                            // branch takes over. Conservative agents give up as before.
+                            let desperate = self.agents.hunger[i] > 70.0;
+                            let fit = self.agents.energy[i] > 50.0 && self.agents.health[i] > 40.0;
+                            if desperate && fit {
+                                let step = base_speed * scale * 0.35;
+                                let (cx, cy) = self.map.clamp_pos(
+                                    ax + ((tx - ax) / dist) * step,
+                                    ay + ((ty - ay) / dist) * step,
+                                );
+                                self.agents.x[i] = cx;
+                                self.agents.y[i] = cy;
+                            } else {
+                                self.agents.action[i] = ActionId::REST;
+                                self.agents.target[i] = self.agents.home[i];
+                            }
                             continue;
                         }
                     };
@@ -1272,14 +1327,42 @@ impl World {
                 })
                 .map(|sh| sh.id);
             if let Some(ship) = ship {
-                self.ferries.runtime_for(ship).passengers.push(agent);
-                self.ferries.legs.insert(
-                    agent,
-                    urban::FerryLeg::Aboard {
-                        ship,
-                        boarded_port: port,
-                    },
-                );
+                // M10 fares: boarding costs ferry_fare_copper, paid to the market
+                // operating the boarding port. Agents who cannot pay give up the
+                // crossing — the same fallback as when no ferry exists.
+                let idx = agent as usize;
+                let fare = self.catalog.rules.ferry_fare_copper;
+                let port_market = self
+                    .urban
+                    .buildings
+                    .iter()
+                    .find(|b| b.id == port)
+                    .map(|b| b.market);
+                let paid = if fare == 0 {
+                    true
+                } else if idx < self.agents.len() && self.agents.coins[idx] >= fare {
+                    self.agents.coins[idx] -= fare;
+                    if let Some(mi) = port_market {
+                        if let Some(m) = self.economy.markets.get_mut(mi as usize) {
+                            m.coins += fare;
+                        }
+                    }
+                    true
+                } else {
+                    false
+                };
+                if paid {
+                    self.ferries.runtime_for(ship).passengers.push(agent);
+                    self.ferries.legs.insert(
+                        agent,
+                        urban::FerryLeg::Aboard {
+                            ship,
+                            boarded_port: port,
+                        },
+                    );
+                } else {
+                    self.ferries.legs.remove(&agent);
+                }
             }
         }
 
@@ -2045,6 +2128,170 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    /// Scan for a scan-verified water band; shared by M10 fixtures.
+    fn find_water_band_shores(w: &World) -> Option<((f32, f32), (f32, f32))> {
+        for gy in (64..1856).step_by(16) {
+            let y = gy as f32;
+            let mut x = 64.0f32;
+            while x < 2900.0 {
+                if w.map.is_walkable(x, y) {
+                    let run_start = x;
+                    while x < 2900.0 && w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let a = (x - 8.0, y);
+                    let water_start = x;
+                    while x < 2900.0 && !w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let water_w = x - water_start;
+                    if (60.0..400.0).contains(&water_w)
+                        && w.map.is_walkable(x, y)
+                        && x - run_start > 32.0
+                    {
+                        return Some((a, (x + 8.0, y)));
+                    }
+                } else {
+                    x += 16.0;
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn m10_swimming_crosses_when_fit_drowns_when_exhausted_reproducibly() {
+        // --- Crossing: a fit agent placed in the water paddles to the far shore,
+        // burning energy on the way; displacement stays continuous (no teleport).
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+        let mid = ((ax + bx) * 0.5, ay);
+        assert!(
+            !w.map.is_walkable(mid.0, mid.1),
+            "band midpoint must be water"
+        );
+        w.agents.x[0] = mid.0;
+        w.agents.y[0] = mid.1;
+        w.agents.energy[0] = 95.0;
+        w.agents.health[0] = 95.0;
+        // Player directive targets the far shore — swim steering honors it.
+        w.directives
+            .assign(0, vec![(bx + 24.0, by)], w.tick, &w.map)
+            .expect("walkable directive target");
+        let mut crossed = false;
+        let mut max_jump = 0.0f32;
+        let mut prev = (w.agents.x[0], w.agents.y[0]);
+        for _ in 0..400 {
+            w.step(false);
+            let jump = (w.agents.x[0] - prev.0).hypot(w.agents.y[0] - prev.1);
+            max_jump = max_jump.max(jump);
+            prev = (w.agents.x[0], w.agents.y[0]);
+            if w.map.is_walkable(w.agents.x[0], w.agents.y[0]) && w.agents.x[0] > mid.0 {
+                crossed = true;
+                break;
+            }
+        }
+        assert!(crossed, "fit swimmer must reach the far shore");
+        assert!(
+            w.agents.energy[0] < 95.0,
+            "swimming must burn energy: {}",
+            w.agents.energy[0]
+        );
+        assert!(max_jump < 20.0, "swim displacement continuous: {max_jump}");
+        assert!(w.agents.alive[0], "fit swimmer survives a short crossing");
+        w.check_invariants().unwrap();
+
+        // --- Drowning: an exhausted agent in open water dies, reproducibly.
+        let death_ticks: Vec<u64> = (0..2)
+            .map(|_| {
+                let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+                let ((ax, ay), (bx, by)) = find_water_band_shores(&w).unwrap();
+                let _ = bx;
+                w.agents.x[0] = (ax + bx) * 0.5;
+                w.agents.y[0] = ay;
+                w.agents.energy[0] = 6.0;
+                w.agents.health[0] = 30.0;
+                let mut death_tick = None;
+                for _ in 0..200 {
+                    w.step(false);
+                    if !w.agents.alive[0] {
+                        death_tick = Some(w.tick);
+                        break;
+                    }
+                }
+                death_tick.expect("exhausted swimmer must drown")
+            })
+            .collect();
+        assert_eq!(
+            death_ticks[0], death_ticks[1],
+            "drowning is deterministic arithmetic — identical worlds, identical death tick"
+        );
+    }
+
+    #[test]
+    fn m10_ferry_fares_flow_to_port_market_and_broke_agents_cannot_board() {
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+        let port_a = w.urban.build_port(0, ax, ay);
+        w.urban.build_port(0, bx, by);
+        let fare = w.catalog.rules.ferry_fare_copper;
+        assert!(fare > 0, "catalog must price the ferry");
+
+        // Agent 0 can pay; agent 1 is broke. Coin amounts are set by conserved
+        // transfer through the market treasury — direct injection would violate
+        // the ledger (initial+minted must equal coins in circulation).
+        let need = fare + 5;
+        let cur0 = w.agents.coins[0];
+        let m0 = &mut w.economy.markets[0];
+        m0.coins += cur0;
+        w.agents.coins[0] = 0;
+        m0.coins -= need;
+        w.agents.coins[0] = need;
+        let cur1 = w.agents.coins[1];
+        w.economy.markets[0].coins += cur1;
+        w.agents.coins[1] = 0;
+        w.agents.x[0] = ax - 20.0;
+        w.agents.y[0] = ay;
+        w.agents.x[1] = ax - 20.0;
+        w.agents.y[1] = ay;
+        w.ferries
+            .legs
+            .insert(0, crate::urban::FerryLeg::ToPort { port: port_a });
+        w.ferries
+            .legs
+            .insert(1, crate::urban::FerryLeg::ToPort { port: port_a });
+        let market_coins_before = w.economy.markets[0].coins;
+        let mut paid_boarded = false;
+        let mut broke_gave_up = false;
+        for _ in 0..900 {
+            w.step(false);
+            if matches!(
+                w.ferries.legs.get(&0),
+                Some(crate::urban::FerryLeg::Aboard { .. })
+            ) {
+                paid_boarded = true;
+            }
+            if w.ferries.legs.get(&1).is_none() {
+                broke_gave_up = true;
+            }
+            if paid_boarded && broke_gave_up {
+                break;
+            }
+        }
+        assert!(paid_boarded, "paying agent must board");
+        assert!(broke_gave_up, "broke agent's leg must cancel, never board");
+        assert!(
+            w.agents.coins[0] <= 5,
+            "fare deducted from the paying agent: coins {}",
+            w.agents.coins[0]
+        );
+        assert!(
+            w.economy.markets[0].coins >= market_coins_before + fare,
+            "fare must flow into the port market treasury"
+        );
+        w.check_invariants().unwrap();
     }
 
     #[test]

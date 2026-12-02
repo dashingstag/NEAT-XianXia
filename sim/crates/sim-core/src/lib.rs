@@ -1709,16 +1709,20 @@ mod tests {
         assert!(insp.directive_expires_tick.is_some());
         assert!(!insp.qi_realm.is_empty());
 
-        // Run ticks until the directed agent arrives near goal (>500 world units traveled).
-        for _ in 0..240 {
+        // Run ticks until the directed agent completes the directive (reaches 500+ unit path end).
+        let mut arrived_dist = f32::MAX;
+        for _ in 0..300 {
             w.agents.hunger[0] = 5.0;
             w.agents.energy[0] = 95.0;
             w.step(false);
+            if w.directives.get(0).is_none() {
+                arrived_dist = (w.agents.x[0] - goal.0).hypot(w.agents.y[0] - goal.1);
+                break;
+            }
         }
-        let d_goal = (w.agents.x[0] - goal.0).hypot(w.agents.y[0] - goal.1);
         assert!(
-            d_goal < 40.0,
-            "directed agent did not reach 500+ unit path end: remaining dist {d_goal}"
+            arrived_dist < 25.0,
+            "directed agent did not reach 500+ unit path end: remaining dist {arrived_dist}"
         );
         assert!(
             w.directives.get(0).is_none(),

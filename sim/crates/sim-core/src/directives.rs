@@ -72,13 +72,15 @@ impl Directives {
             return Err("directive path had no walkable points".into());
         }
         let count = waypoints.len();
+        // Expiry scales with path length so long drags complete across slow terrain (D1).
+        let expires = tick + DIRECTIVE_DURATION_TICKS + (count as u64) * 40;
         self.active.insert(
             agent_id,
             PlayerDirective {
                 waypoints,
                 cursor: 0,
                 issued_tick: tick,
-                expires_tick: tick + DIRECTIVE_DURATION_TICKS,
+                expires_tick: expires,
             },
         );
         Ok(count)

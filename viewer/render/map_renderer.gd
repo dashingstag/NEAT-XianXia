@@ -193,6 +193,16 @@ func _draw() -> void:
 
 	var meta: Dictionary = store.frame.get("meta", {})
 
+	# Organic footpaths / traffic trails overlay (M9).
+	var trail_cell := float(meta.get("trail_cell_size", 32.0))
+	var trail_px := maxf(trail_cell * zoom * 0.72, 2.0)
+	for th in meta.get("trail_hotspots", []):
+		if th is Array and th.size() >= 3:
+			var tpos := world_to_screen(Vector2(float(th[0]), float(th[1])))
+			var tint := clampf(float(th[2]), 0.0, 1.0)
+			var tcol := Color(0.56, 0.45, 0.30, 0.25 + tint * 0.55)
+			draw_rect(Rect2(tpos - Vector2(trail_px * 0.5, trail_px * 0.5), Vector2(trail_px, trail_px)), tcol, true)
+
 	# Resource patches (catalog texture with procedural fallback).
 	for p in meta.get("patches", []):
 		var pos := world_to_screen(Vector2(float(p["x"]), float(p["y"])))

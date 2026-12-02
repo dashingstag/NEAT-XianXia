@@ -9,6 +9,7 @@
 pub mod agents;
 pub mod countries;
 pub mod decide;
+pub mod directives;
 pub mod ecology;
 pub mod economy;
 pub mod education;
@@ -23,6 +24,7 @@ pub mod urban;
 use agents::{Agents, DecisionRecord};
 use countries::Countries;
 use decide::{decide_agent, Decision, FAMILY_COUNT};
+use directives::Directives;
 use ecology::Ecology;
 use economy::{Economy, GoodAccount, Market, ResourcePatch};
 use education::Education;
@@ -76,6 +78,20 @@ pub struct AgentInspection {
     pub genome_genes: usize,
     pub family_scores: Vec<(String, f32)>,
     pub last_decision: Option<DecisionRecord>,
+    pub aspiration: String,
+    pub literacy: f32,
+    pub lessons_taught: u32,
+    pub trait_curious: f32,
+    pub trait_daring: f32,
+    pub trait_cautious: f32,
+    pub guild_id: Option<u32>,
+    pub country_name: Option<String>,
+    pub qi_realm: String,
+    pub qi_stored: f32,
+    pub dao_insight: f32,
+    pub directive_remaining: usize,
+    pub directive_expires_tick: Option<u64>,
+    pub directive_waypoints: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +114,7 @@ pub struct World {
     pub guild: GuildSystem,
     pub countries: Countries,
     pub qi: QiSystem,
+    pub directives: Directives,
     pub scheduler: ChunkScheduler,
     pub stats: Statistics,
     pub events: EventQueue,
@@ -246,6 +263,7 @@ impl World {
             guild,
             countries,
             qi,
+            directives: Directives::default(),
             scheduler,
             stats: Statistics::default(),
             events: EventQueue::default(),
@@ -494,6 +512,47 @@ impl World {
                 continue;
             }
             let speed = base_speed * scale;
+            // M7 bounded player directive: overrides non-critical movement while active,
+            // yielding automatically to critical survival needs (starvation, collapse, low health).
+            let critical_need = self.agents.hunger[i] > 85.0
+                || self.agents.health[i] < 25.0
+                || self.agents.energy[i] < 10.0;
+            if let Some((wx, wy)) =
+                self.directives
+                    .active_target(i as u32, self.tick, critical_need)
+            {
+                let dx = wx - self.agents.x[i];
+                let dy = wy - self.agents.y[i];
+                let dist = dx.hypot(dy);
+                if dist > 4.0 {
+                    let nx = self.agents.x[i] + (dx / dist) * speed.min(dist);
+                    let ny = self.agents.y[i] + (dy / dist) * speed.min(dist);
+                    let (cx, cy) = self.map.clamp_pos(nx, ny);
+                    if self.map.is_walkable(cx, cy) {
+                        self.agents.x[i] = cx;
+                        self.agents.y[i] = cy;
+                        if (6.0..20.0).contains(&self.hour_of_day()) {
+                            self.urban.record_daytime_traffic(cx, cy);
+                        }
+                        if self.explored.mark_pos(&self.map, cx, cy) {
+                            self.stats.chunks_explored += 1;
+                            self.events.push(SimEvent::ChunkExplored {
+                                agent: i as u32,
+                                chunk: self.map.spec.chunk_of(cx, cy),
+                            });
+                        }
+                    } else {
+                        self.urban.report_water_block(self.agents.home[i], cx, cy);
+                    }
+                }
+                self.directives.advance_if_reached(
+                    i as u32,
+                    self.agents.x[i],
+                    self.agents.y[i],
+                    self.tick,
+                );
+                continue;
+            }
             let action = self.agents.action[i];
             let target = self.agents.target[i];
             let dest = self.resolve_destination(i, action, target);
@@ -1053,6 +1112,22 @@ impl World {
         Ok(())
     }
 
+    /// M7: Assign a bounded movement directive path to a living agent.
+    pub fn direct_agent(
+        &mut self,
+        agent_id: usize,
+        path: Vec<(f32, f32)>,
+    ) -> Result<usize, String> {
+        if agent_id >= self.agents.len() {
+            return Err(format!("agent {agent_id} out of range"));
+        }
+        if !self.agents.alive[agent_id] {
+            return Err(format!("agent {agent_id} is not alive"));
+        }
+        self.directives
+            .assign(agent_id as u32, path, self.tick, &self.map)
+    }
+
     pub fn inspect_agent(&self, id: usize) -> Option<AgentInspection> {
         if id >= self.agents.len() {
             return None;
@@ -1086,6 +1161,39 @@ impl World {
             })
             .unwrap_or_default();
 
+        let edu = self.education.agents.get(id);
+        let aspiration = edu
+            .map(|e| format!("{:?}", e.aspiration))
+            .unwrap_or_else(|| "None".into());
+        let literacy = edu.map(|e| e.literacy).unwrap_or(0.0);
+        let lessons_taught = edu.map(|e| e.lessons_taught).unwrap_or(0);
+        let tr = self.guild.traits.get(id).copied().unwrap_or_default();
+        let guild_id = self
+            .guild
+            .halls
+            .iter()
+            .find(|h| h.roster.contains(&(id as u32)))
+            .map(|h| h.id);
+        let country_name = self.countries.country_of(a.home[id]).and_then(|cid| {
+            self.countries
+                .list
+                .iter()
+                .find(|c| c.id == cid)
+                .map(|c| c.name.clone())
+        });
+        let qi_st = self.qi.agents.get(id);
+        let qi_realm = qi_st
+            .map(|q| format!("{:?}", q.realm))
+            .unwrap_or_else(|| "Mortal".into());
+        let qi_stored = qi_st.map(|q| q.qi_stored).unwrap_or(0.0);
+        let dao_insight = qi_st.map(|q| q.insight).unwrap_or(0.0);
+        let dir = self.directives.get(id as u32);
+        let directive_remaining = dir.map(|d| d.remaining_waypoints()).unwrap_or(0);
+        let directive_expires_tick = dir.map(|d| d.expires_tick);
+        let directive_waypoints = dir
+            .map(|d| d.waypoints[d.cursor.min(d.waypoints.len())..].to_vec())
+            .unwrap_or_default();
+
         Some(AgentInspection {
             id,
             alive: a.alive[id],
@@ -1110,6 +1218,20 @@ impl World {
             genome_genes: self.genomes[id].genes.len(),
             family_scores,
             last_decision: self.last_decisions.get(&id).cloned(),
+            aspiration,
+            literacy,
+            lessons_taught,
+            trait_curious: tr.curious,
+            trait_daring: tr.daring,
+            trait_cautious: tr.cautious,
+            guild_id,
+            country_name,
+            qi_realm,
+            qi_stored,
+            dao_insight,
+            directive_remaining,
+            directive_expires_tick,
+            directive_waypoints,
         })
     }
 
@@ -1538,5 +1660,84 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m7_drag_directive_reaches_goal_yields_on_critical_and_expires() {
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        // Start agent 0 at market 0 (walkable homeland) and pick a walkable point ~520 units away.
+        let (sx, sy) = (w.economy.markets[0].x, w.economy.markets[0].y);
+        w.agents.x[0] = sx;
+        w.agents.y[0] = sy;
+        w.agents.hunger[0] = 5.0;
+        w.agents.energy[0] = 95.0;
+        w.agents.health[0] = 100.0;
+
+        // Build a 520-unit walkable path from (sx, sy).
+        let mut goal = (sx, sy);
+        let mut path = Vec::new();
+        for &(dx, dy) in &[(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let mut pts = Vec::new();
+            let mut ok = true;
+            for step in 1..=11 {
+                let (px, py) = w.map.clamp_pos(
+                    sx + dx * (step as f32 * 50.0),
+                    sy + dy * (step as f32 * 50.0),
+                );
+                if !w.map.is_walkable(px, py) {
+                    ok = false;
+                    break;
+                }
+                pts.push((px, py));
+            }
+            if ok {
+                goal = *pts.last().unwrap();
+                path = pts;
+                break;
+            }
+        }
+        assert!(
+            !path.is_empty(),
+            "expected a 550-unit walkable path in homeland"
+        );
+        let accepted = w.direct_agent(0, path).unwrap();
+        assert!(accepted >= 10);
+
+        // Verify inspect_agent reports deep fields + active directive.
+        let insp = w.inspect_agent(0).unwrap();
+        assert_eq!(insp.directive_remaining, accepted);
+        assert!(insp.directive_expires_tick.is_some());
+        assert!(!insp.qi_realm.is_empty());
+
+        // Run ticks until the directed agent arrives near goal (>500 world units traveled).
+        for _ in 0..240 {
+            w.agents.hunger[0] = 5.0;
+            w.agents.energy[0] = 95.0;
+            w.step(false);
+        }
+        let d_goal = (w.agents.x[0] - goal.0).hypot(w.agents.y[0] - goal.1);
+        assert!(
+            d_goal < 40.0,
+            "directed agent did not reach 500+ unit path end: remaining dist {d_goal}"
+        );
+        assert!(
+            w.directives.get(0).is_none(),
+            "completed directive must clear"
+        );
+
+        // Advance past cooldown and verify critical survival need interrupts directive.
+        for _ in 0..20 {
+            w.step(false);
+        }
+        let (ax, ay) = (w.agents.x[0], w.agents.y[0]);
+        w.direct_agent(0, vec![(ax + 100.0, ay)]).unwrap();
+        assert!(w.directives.get(0).is_some());
+        w.agents.hunger[0] = 92.0; // Critical starvation overrides directive.
+        w.step(false);
+        assert!(
+            w.directives.get(0).is_none(),
+            "critical need must interrupt active player directive"
+        );
+        w.check_invariants().unwrap();
     }
 }

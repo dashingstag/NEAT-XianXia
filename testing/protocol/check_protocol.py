@@ -58,6 +58,7 @@ def check(stream):
     assert kind1 == "XNC2" and cat_msg.get("kind") == "catalog", f"Expected catalog handshake, got {kind1} {cat_msg}"
     catalog = cat_msg["catalog"]
     assert len(catalog["goods"]) >= 10
+    assert len(catalog.get("building_kinds", [])) >= 6
     assert catalog["unknown_species_fallback"]["fallback_shape"] == "diamond"
     assert any(t["tier"] == "town" for t in catalog["rules"]["settlement_tiers"])
 
@@ -76,6 +77,12 @@ def check(stream):
 
     insp = send(stream, {"command": "inspect_agent", "id": 0})
     assert len(insp["agent"]["family_scores"]) == 6
+    assert "aspiration" in insp["agent"] and "qi_realm" in insp["agent"]
+
+    # M7: direct_agent RPC
+    ax, ay = insp["agent"]["x"], insp["agent"]["y"]
+    direct = send(stream, {"command": "direct_agent", "id": 0, "path": [[ax + 30.0, ay], [ax + 60.0, ay]]})
+    assert direct["kind"] == "direct_agent" and direct["accepted_waypoints"] >= 1
 
     ledger = send(stream, {"command": "get_ledger"})
     assert ledger["coin_error"] == 0

@@ -25,16 +25,45 @@ func render(store: Variant) -> void:
 	var lines := PackedStringArray([
 		"Agent #%d (%s)" % [int(info.get("id", 0)), "Alive" if info.get("alive", false) else "Dead"],
 		"Action: %s (#%d)" % [str(info.get("action_label", "")), int(info.get("action_id", 0))],
-		"Health: %.1f | Hunger: %.1f | Energy: %.1f" % [
+		"Health: %.1f | Hunger: %.1f | Energy: %.1f | Happiness: %.0f%%" % [
 			float(info.get("health", 0.0)),
 			float(info.get("hunger", 0.0)),
 			float(info.get("energy", 0.0)),
+			float(info.get("happiness", 0.0)) * 100.0,
 		],
 		"Coins: %d | Food: %d | Cargo: %d (%s)" % [
 			int(info.get("coins", 0)),
 			int(info.get("food", 0)),
 			int(info.get("cargo", 0)),
 			str(info.get("cargo_good", "None")),
+		],
+		"History: %d meals · %d trades · %d gathers" % [
+			int(info.get("meals", 0)),
+			int(info.get("trades", 0)),
+			int(info.get("gathers", 0)),
+		],
+		"Aspiration: %s (literacy %.2f, taught %d)" % [
+			str(info.get("aspiration", "None")),
+			float(info.get("literacy", 0.0)),
+			int(info.get("lessons_taught", 0)),
+		],
+		"Traits: Curious %.2f · Daring %.2f · Cautious %.2f" % [
+			float(info.get("trait_curious", 0.0)),
+			float(info.get("trait_daring", 0.0)),
+			float(info.get("trait_cautious", 0.0)),
+		],
+		"Guild: %s | Country: %s" % [
+			("#%d" % int(info["guild_id"])) if info.get("guild_id", null) != null else "None",
+			str(info["country_name"]) if info.get("country_name", null) != null else "Independent",
+		],
+		"Cultivation: %s · Qi %.1f · Insight %.1f" % [
+			str(info.get("qi_realm", "Mortal")),
+			float(info.get("qi_stored", 0.0)),
+			float(info.get("dao_insight", 0.0)),
+		],
+		"Directive: %s" % [
+			("%d waypoints (expires tick %d)" % [int(info.get("directive_remaining", 0)), int(info.get("directive_expires_tick", 0))])
+			if int(info.get("directive_remaining", 0)) > 0 else "Autonomous (left-drag map to direct)"
 		],
 		"Genome: %d nodes, %d genes" % [
 			int(info.get("genome_nodes", 0)),

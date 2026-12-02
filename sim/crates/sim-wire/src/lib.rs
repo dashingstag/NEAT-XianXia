@@ -78,6 +78,10 @@ pub enum ClientCommand {
     WatchAgent {
         id: Option<usize>,
     },
+    DirectAgent {
+        id: usize,
+        path: Vec<[f32; 2]>,
+    },
     GetLedger,
     GetWealth {
         #[serde(default = "default_wealth_limit")]
@@ -231,6 +235,30 @@ pub fn encode_entity_frame(
         })
         .collect();
 
+    let buildings: Vec<Value> = world
+        .urban
+        .buildings
+        .iter()
+        .map(|b| {
+            let kind_id = match b.kind {
+                sim_core::urban::BuildingKind::Home => 0u16,
+                sim_core::urban::BuildingKind::Shop => 1u16,
+                sim_core::urban::BuildingKind::Workshop => 2u16,
+                sim_core::urban::BuildingKind::Bank => 3u16,
+                sim_core::urban::BuildingKind::Port => 4u16,
+                sim_core::urban::BuildingKind::GuildHall => 5u16,
+            };
+            json!({
+                "id": b.id,
+                "kind_id": kind_id,
+                "kind": format!("{:?}", b.kind),
+                "x": b.x,
+                "y": b.y,
+                "market": b.market,
+            })
+        })
+        .collect();
+
     let meta = json!({
         "tick": world.tick,
         "seed": world.seed,
@@ -247,6 +275,7 @@ pub fn encode_entity_frame(
         "explored_chunks": world.explored.visited_chunks.len(),
         "markets": markets,
         "patches": patches,
+        "buildings": buildings,
     });
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
 

@@ -12,6 +12,7 @@ const EconomyPanelScript = preload("res://ui/economy_panel.gd")
 const GuildPanelScript = preload("res://ui/guild_panel.gd")
 const CountriesPanelScript = preload("res://ui/countries_panel.gd")
 const DaoPanelScript = preload("res://ui/dao_panel.gd")
+const LegendPanelScript = preload("res://ui/legend_panel.gd")
 
 ## Headless viewer verification:
 ## - Compilation of every production script shipped in the interactive game
@@ -96,6 +97,41 @@ func _initialize() -> void:
 	gp.free()
 	cp.free()
 	dp.free()
+
+	# M7: verify catalog-driven Legend panel contains every catalog terrain, building kind & species (zero literals).
+	var lp: VBoxContainer = LegendPanelScript.new()
+	lp._ready()
+	lp.render(store)
+	var entries_joined := "\n".join(lp.rendered_entries)
+	for b in cat.get("building_kinds", []):
+		if not entries_joined.contains(str(b.get("name", ""))):
+			push_error("Legend missing catalog building kind: %s" % str(b))
+			quit(1)
+			return
+	for t in cat.get("terrains", []):
+		if not entries_joined.contains(str(t.get("name", ""))):
+			push_error("Legend missing catalog terrain: %s" % str(t))
+			quit(1)
+			return
+	lp.free()
+
+	# M7: verify deep inspector renders all catalog/identity sections headlessly.
+	store.inspection = {
+		"id": 0, "alive": true, "action_id": 1, "action_label": "Foraging Food",
+		"health": 98.0, "hunger": 12.0, "energy": 85.0, "happiness": 0.75,
+		"coins": 40, "food": 2, "cargo": 1, "cargo_good": "Berries",
+		"meals": 3, "trades": 1, "gathers": 5,
+		"aspiration": "Scholar", "literacy": 0.45, "lessons_taught": 0,
+		"trait_curious": 0.8, "trait_daring": 0.4, "trait_cautious": 0.5,
+		"guild_id": 0, "country_name": "Azure River State",
+		"qi_realm": "Mortal", "qi_stored": 0.0, "dao_insight": 1.2,
+		"directive_remaining": 2, "directive_expires_tick": 320,
+		"genome_nodes": 22, "genome_genes": 18, "family_scores": [["Survival", 0.5]],
+	}
+	var ip: VBoxContainer = InspectorPanelScript.new()
+	ip._ready()
+	ip.render(store)
+	ip.free()
 
 	print(JSON.stringify({"viewer_v2": "passed", "tier_summary": tier_text}))
 	quit(0)

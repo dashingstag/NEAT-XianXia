@@ -80,6 +80,14 @@
     { "id": 27, "key": "militia_escort", "family": 5, "label": "Militia Escort", "pose": "guard", "color": "#d97a66" },
     { "id": 28, "key": "send_envoy", "family": 4, "label": "Sending Envoy", "pose": "social", "color": "#e8c47a" }
   ],
+  "building_kinds": [
+    { "id": 0, "key": "home", "name": "Home", "color": "#d9a066", "size": 10.0, "glyph": "site-glyphs-xianxia/house.png" },
+    { "id": 1, "key": "shop", "name": "Shop", "color": "#e5c955", "size": 12.0, "glyph": "site-glyphs-xianxia/shop-butcher.png" },
+    { "id": 2, "key": "workshop", "name": "Workshop", "color": "#b8764b", "size": 13.0, "glyph": "site-glyphs-xianxia/workshop-carpenter.png" },
+    { "id": 3, "key": "bank", "name": "Town Bank", "color": "#f0d878", "size": 14.0, "glyph": "site-glyphs-xianxia/market.png" },
+    { "id": 4, "key": "port", "name": "Port", "color": "#5ab0d6", "size": 15.0, "glyph": "site-glyphs-xianxia/market.png" },
+    { "id": 5, "key": "guild_hall", "name": "Guild Hall", "color": "#c988e0", "size": 15.0, "glyph": "site-glyphs-xianxia/tavern.png" }
+  ],
   "rules": {
     "max_markets": 64,
     "settlement_tiers": [

@@ -1,40 +1,74 @@
-extends PanelContainer
+extends VBoxContainer
 
-var body := RichTextLabel.new()
+## Displays Adventurer Guild halls, roster, contracts, rations, active parties (#60),
+## and urban infrastructure summary (buildings, banks, councils, ports, roads).
+
+var _body: RichTextLabel
+
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(300, 140)
-	var vbox := VBoxContainer.new()
-	var title := Label.new()
-	title.text = "Adventurer Guild"
-	title.add_theme_font_size_override("font_size", 15)
-	vbox.add_child(title)
-	body.fit_content = true
-	body.scroll_active = false
-	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(body)
-	add_child(vbox)
+	var header := Label.new()
+	header.text = "Adventurer Guild & Urban"
+	add_child(header)
 
-func render_guild(payload: Dictionary) -> void:
-	var halls: Array = payload.get("halls", [])
-	if halls.is_empty():
-		body.text = "No Adventurer Guild founded yet."
+	_body = RichTextLabel.new()
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_body)
+
+
+func render(store: Variant) -> void:
+	if _body == null:
 		return
-	var lines: Array[String] = []
-	for h in halls:
-		var roster: Array = h.get("roster", [])
-		var contracts: Array = h.get("contracts", [])
-		var parties: Array = h.get("parties", [])
-		lines.append("Guild #%s (Market %s) | Treasury %s | Rations %s" % [
-			str(h.get("id", 0)),
-			str(h.get("market", 0)),
-			str(h.get("treasury", 0)),
-			str(h.get("rations", 0)),
+	var lines := PackedStringArray()
+	var urban: Dictionary = store.urban
+	if not urban.is_empty():
+		lines.append("Urban: buildings=%d  banks=%d  ports=%d  roads=%d" % [
+			int(urban.get("buildings", 0)),
+			int(urban.get("banks", 0)),
+			int(urban.get("ports", 0)),
+			int(urban.get("road_cells", 0)),
 		])
-		lines.append("  Members: %d | Jobs: %d | Parties: %d | Completed: %s" % [
-			roster.size(),
-			contracts.size(),
-			parties.size(),
-			str(h.get("completed_expeditions", 0)),
-		])
-	body.text = "\n".join(lines)
+		var councils: Array = urban.get("councils", [])
+		for c in councils:
+			var members: Array = c.get("members", [])
+			lines.append("  Council m%d [%s] members=%d tax=%dbps" % [
+				int(c.get("market", 0)),
+				str(c.get("promoted_tier", "")),
+				members.size(),
+				int(c.get("tax_bps", 0)),
+			])
+		lines.append("")
+
+	var guild_data: Dictionary = store.guild
+	var halls: Array = guild_data.get("halls", [])
+	if halls.is_empty():
+		lines.append("Adventurer Guild: no hall founded yet.")
+	else:
+		lines.append("Adventurer Guild Halls:")
+		for h in halls:
+			var roster: Array = h.get("roster", [])
+			var contracts: Array = h.get("contracts", [])
+			var parties: Array = h.get("parties", [])
+			lines.append("  Hall #%d (market %d) treasury=%d rations=%d herbs=%d stones=%d" % [
+				int(h.get("id", 0)),
+				int(h.get("market", 0)),
+				int(h.get("treasury", 0)),
+				int(h.get("rations", 0)),
+				int(h.get("spirit_herbs", 0)),
+				int(h.get("spirit_stones", 0)),
+			])
+			lines.append("    roster=%d  contracts=%d  parties=%d  completed=%d" % [
+				roster.size(),
+				contracts.size(),
+				parties.size(),
+				int(h.get("completed_expeditions", 0)),
+			])
+			for p in parties:
+				var p_members: Array = p.get("members", [])
+				lines.append("    Party #%d [%s] size=%d rations=%d" % [
+					int(p.get("id", 0)),
+					str(p.get("state", "")),
+					p_members.size(),
+					int(p.get("rations_carried", 0)),
+				])
+	_body.text = "\n".join(lines)

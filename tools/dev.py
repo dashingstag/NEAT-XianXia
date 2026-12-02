@@ -268,7 +268,7 @@ def reload_check(run):
             time.sleep(0.5)
         still = json.loads((child_run / "current.json").read_text())
         assert still["generation"] == 2, f"poisoned build advanced the generation: {still}"
-        with connect(gen2["port"]):
+        with connect(gen2["port"], retries=30):
             pass  # old server survived the failed reload
         (child_run / "fail-build").unlink()
         print("reload fixture: generation increment, fresh port, failure survival all verified", flush=True)

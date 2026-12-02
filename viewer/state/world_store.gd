@@ -10,6 +10,10 @@ var selected_agent := 0
 var inspection: Dictionary = {}
 var ledger: Dictionary = {}
 var wealth: Array = []
+var guild: Dictionary = {}
+var urban: Dictionary = {}
+var countries: Dictionary = {}
+var dao_table: Dictionary = {}
 
 var _goods_by_id: Dictionary = {}
 var _species_by_id: Dictionary = {}
@@ -25,6 +29,10 @@ func reset_world() -> void:
 	inspection = {}
 	ledger = {}
 	wealth = []
+	guild = {}
+	urban = {}
+	countries = {}
+	dao_table = {}
 
 
 func set_catalog(cat: Dictionary) -> void:
@@ -93,3 +101,21 @@ func settlement_tier_summary() -> String:
 			int(t.get("min_workshops", 0)),
 		])
 	return " -> ".join(parts)
+
+
+func country_for_market(market_id: int) -> Dictionary:
+	var membership: Dictionary = countries.get("membership", {})
+	var key := str(market_id)
+	if not membership.has(key):
+		return {}
+	var cid := int(membership[key])
+	for c in countries.get("countries", []):
+		if int(c.get("id", -1)) == cid:
+			return c
+	return {}
+
+
+func country_color(country_id: int) -> Color:
+	var palette: Array[String] = ["#5ab6e8", "#e8b45a", "#7fd48b", "#d67fe0", "#e87a6b"]
+	return Color.html(palette[absi(country_id) % palette.size()])
+

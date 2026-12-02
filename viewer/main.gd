@@ -5,6 +5,9 @@ const WorldStoreScript = preload("res://state/world_store.gd")
 const MapRendererScript = preload("res://render/map_renderer.gd")
 const InspectorPanelScript = preload("res://ui/inspector_panel.gd")
 const EconomyPanelScript = preload("res://ui/economy_panel.gd")
+const GuildPanelScript = preload("res://ui/guild_panel.gd")
+const CountriesPanelScript = preload("res://ui/countries_panel.gd")
+const DaoPanelScript = preload("res://ui/dao_panel.gd")
 
 ## Thin composition root wiring SimClient -> WorldStore -> MapRenderer + UI panels.
 
@@ -13,10 +16,14 @@ var store := WorldStoreScript.new()
 var map_view: Control
 var inspector: VBoxContainer
 var economy: VBoxContainer
+var guild_panel: VBoxContainer
+var countries_panel: VBoxContainer
+var dao_panel: VBoxContainer
 var status_label: Label
 var pause_btn: Button
 var paused := true
 var _inspect_timer := 0.0
+var _panel_timer := 0.0
 var run_dir := ""
 var generation := 0
 var _reload_timer := 0.0
@@ -68,6 +75,11 @@ func _ready() -> void:
 	ledger_btn.pressed.connect(func(): client.send_command({"command": "get_ledger"}))
 	controls.add_child(ledger_btn)
 
+	var refresh_btn := Button.new()
+	refresh_btn.text = "Refresh Panels"
+	refresh_btn.pressed.connect(_request_domain_panels)
+	controls.add_child(refresh_btn)
+
 	run_dir = OS.get_environment("XIANXIA_RUN_DIR")
 	if not run_dir.is_empty():
 		var reload_btn := Button.new()
@@ -104,6 +116,18 @@ func _ready() -> void:
 	economy = EconomyPanelScript.new()
 	economy.name = "Economy"
 	tabs.add_child(economy)
+
+	guild_panel = GuildPanelScript.new()
+	guild_panel.name = "Guild"
+	tabs.add_child(guild_panel)
+
+	countries_panel = CountriesPanelScript.new()
+	countries_panel.name = "Countries"
+	tabs.add_child(countries_panel)
+
+	dao_panel = DaoPanelScript.new()
+	dao_panel.name = "Dao"
+	tabs.add_child(dao_panel)
 
 	client.connected_to_server.connect(_on_connected)
 	client.disconnected_from_server.connect(func(): status_label.text = "Disconnected")
@@ -143,14 +167,27 @@ func _read_current() -> Dictionary:
 func _process(delta: float) -> void:
 	client.poll()
 	_inspect_timer += delta
+	_panel_timer += delta
 	if client.is_connected and _inspect_timer >= 0.4:
 		_inspect_timer = 0.0
 		client.send_command({"command": "inspect_agent", "id": store.selected_agent})
+	if client.is_connected and _panel_timer >= 1.0:
+		_panel_timer = 0.0
+		_request_domain_panels()
 	if not run_dir.is_empty():
 		_reload_timer += delta
 		if _reload_timer >= 1.5:
 			_reload_timer = 0.0
 			_poll_supervisor()
+
+
+func _request_domain_panels() -> void:
+	if not client.is_connected:
+		return
+	client.send_command({"command": "get_guild"})
+	client.send_command({"command": "get_urban"})
+	client.send_command({"command": "get_countries"})
+	client.send_command({"command": "get_dao_table"})
 
 
 func _poll_supervisor() -> void:
@@ -173,6 +210,7 @@ func _on_connected() -> void:
 	client.send_command({"command": "watch_agent", "id": store.selected_agent})
 	client.send_command({"command": "inspect_agent", "id": store.selected_agent})
 	client.send_command({"command": "get_ledger"})
+	_request_domain_panels()
 
 
 func _on_catalog(cat: Dictionary) -> void:
@@ -208,6 +246,20 @@ func _on_control(reply: Dictionary) -> void:
 	elif kind == "ledger":
 		store.ledger = reply
 		economy.render(store)
+	elif kind == "guild":
+		store.guild = reply
+		guild_panel.render(store)
+	elif kind == "urban":
+		store.urban = reply
+		guild_panel.render(store)
+	elif kind == "countries":
+		store.countries = reply
+		countries_panel.render(store)
+		map_view.queue_redraw()
+	elif kind == "dao_table":
+		store.dao_table = reply
+		dao_panel.render(store)
+		map_view.queue_redraw()
 
 
 func _on_agent_picked(agent_id: int) -> void:

@@ -528,6 +528,45 @@ impl World {
             if scale <= 0.0 {
                 continue;
             }
+            // M10 swimming: positional state — an agent standing in water IS swimming,
+            // no serialized state needed. Swimming is committed transit: the agent
+            // paddles straight toward their destination at reduced speed, burning
+            // energy fast; at exhaustion the water starts taking health instead.
+            // Death (when it comes) is the ordinary health<=0 mortality path, so
+            // outcomes are deterministic arithmetic — stronger than reproducible rolls.
+            if !self.map.is_walkable(self.agents.x[i], self.agents.y[i]) {
+                // Directives steer the swim too — player intent survives the plunge.
+                let critical_need = self.agents.hunger[i] > 85.0
+                    || self.agents.health[i] < 25.0
+                    || self.agents.energy[i] < 10.0;
+                let dest = self
+                    .directives
+                    .active_target(i as u32, self.tick, critical_need)
+                    .or_else(|| {
+                        self.resolve_destination(i, self.agents.action[i], self.agents.target[i])
+                    });
+                if let Some((tx, ty)) = dest {
+                    let ax = self.agents.x[i];
+                    let ay = self.agents.y[i];
+                    let dx = tx - ax;
+                    let dy = ty - ay;
+                    let dist = dx.hypot(dy);
+                    if dist > 1e-4 {
+                        let speed = base_speed * scale * 0.35;
+                        let step = speed.min(dist);
+                        let (cx, cy) = self
+                            .map
+                            .clamp_pos(ax + (dx / dist) * step, ay + (dy / dist) * step);
+                        self.agents.x[i] = cx;
+                        self.agents.y[i] = cy;
+                    }
+                }
+                self.agents.energy[i] = (self.agents.energy[i] - 1.2).max(0.0);
+                if self.agents.energy[i] <= 5.0 {
+                    self.agents.health[i] = (self.agents.health[i] - 1.5).max(0.0);
+                }
+                continue;
+            }
             // M7 bounded player directive: overrides non-critical movement while active,
             // yielding automatically to critical survival needs (starvation, collapse, low health).
             let critical_need = self.agents.hunger[i] > 85.0
@@ -711,8 +750,24 @@ impl World {
                                     continue;
                                 }
                             }
-                            self.agents.action[i] = ActionId::REST;
-                            self.agents.target[i] = self.agents.home[i];
+                            // M10 swimming risk: with no ferry option, desperate and fit
+                            // agents risk the swim — stepping straight at the destination
+                            // even into water. Once in water the positional swimming
+                            // branch takes over. Conservative agents give up as before.
+                            let desperate = self.agents.hunger[i] > 70.0;
+                            let fit = self.agents.energy[i] > 50.0 && self.agents.health[i] > 40.0;
+                            if desperate && fit {
+                                let step = base_speed * scale * 0.35;
+                                let (cx, cy) = self.map.clamp_pos(
+                                    ax + ((tx - ax) / dist) * step,
+                                    ay + ((ty - ay) / dist) * step,
+                                );
+                                self.agents.x[i] = cx;
+                                self.agents.y[i] = cy;
+                            } else {
+                                self.agents.action[i] = ActionId::REST;
+                                self.agents.target[i] = self.agents.home[i];
+                            }
                             continue;
                         }
                     };
@@ -2104,6 +2159,75 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn m10_swimming_crosses_when_fit_drowns_when_exhausted_reproducibly() {
+        // --- Crossing: a fit agent placed in the water paddles to the far shore,
+        // burning energy on the way; displacement stays continuous (no teleport).
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+        let mid = ((ax + bx) * 0.5, ay);
+        assert!(
+            !w.map.is_walkable(mid.0, mid.1),
+            "band midpoint must be water"
+        );
+        w.agents.x[0] = mid.0;
+        w.agents.y[0] = mid.1;
+        w.agents.energy[0] = 95.0;
+        w.agents.health[0] = 95.0;
+        // Player directive targets the far shore — swim steering honors it.
+        w.directives
+            .assign(0, vec![(bx + 24.0, by)], w.tick, &w.map)
+            .expect("walkable directive target");
+        let mut crossed = false;
+        let mut max_jump = 0.0f32;
+        let mut prev = (w.agents.x[0], w.agents.y[0]);
+        for _ in 0..400 {
+            w.step(false);
+            let jump = (w.agents.x[0] - prev.0).hypot(w.agents.y[0] - prev.1);
+            max_jump = max_jump.max(jump);
+            prev = (w.agents.x[0], w.agents.y[0]);
+            if w.map.is_walkable(w.agents.x[0], w.agents.y[0]) && w.agents.x[0] > mid.0 {
+                crossed = true;
+                break;
+            }
+        }
+        assert!(crossed, "fit swimmer must reach the far shore");
+        assert!(
+            w.agents.energy[0] < 95.0,
+            "swimming must burn energy: {}",
+            w.agents.energy[0]
+        );
+        assert!(max_jump < 20.0, "swim displacement continuous: {max_jump}");
+        assert!(w.agents.alive[0], "fit swimmer survives a short crossing");
+        w.check_invariants().unwrap();
+
+        // --- Drowning: an exhausted agent in open water dies, reproducibly.
+        let death_ticks: Vec<u64> = (0..2)
+            .map(|_| {
+                let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+                let ((ax, ay), (bx, by)) = find_water_band_shores(&w).unwrap();
+                let _ = bx;
+                w.agents.x[0] = (ax + bx) * 0.5;
+                w.agents.y[0] = ay;
+                w.agents.energy[0] = 6.0;
+                w.agents.health[0] = 30.0;
+                let mut death_tick = None;
+                for _ in 0..200 {
+                    w.step(false);
+                    if !w.agents.alive[0] {
+                        death_tick = Some(w.tick);
+                        break;
+                    }
+                }
+                death_tick.expect("exhausted swimmer must drown")
+            })
+            .collect();
+        assert_eq!(
+            death_ticks[0], death_ticks[1],
+            "drowning is deterministic arithmetic — identical worlds, identical death tick"
+        );
     }
 
     #[test]

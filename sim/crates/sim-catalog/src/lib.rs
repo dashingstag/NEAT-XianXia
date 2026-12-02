@@ -158,6 +158,18 @@ fn default_trail_speed_bonus() -> f32 {
     0.18
 }
 
+fn default_ship_speed() -> f32 {
+    3.5
+}
+
+fn default_ship_dock_wait() -> u32 {
+    240
+}
+
+fn default_ship_capacity() -> u32 {
+    8
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WorldRules {
     pub max_markets: usize,
@@ -166,6 +178,12 @@ pub struct WorldRules {
     pub lease_review_copper: u64,
     #[serde(default = "default_trail_speed_bonus")]
     pub trail_speed_bonus: f32,
+    #[serde(default = "default_ship_speed")]
+    pub ship_speed: f32,
+    #[serde(default = "default_ship_dock_wait")]
+    pub ship_dock_wait_ticks: u32,
+    #[serde(default = "default_ship_capacity")]
+    pub ship_capacity: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

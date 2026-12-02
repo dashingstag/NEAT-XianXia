@@ -90,6 +90,9 @@
     ],
     "gazette_copper": 500,
     "lease_review_copper": 100,
-    "trail_speed_bonus": 0.18
+    "trail_speed_bonus": 0.18,
+    "ship_speed": 3.5,
+    "ship_dock_wait_ticks": 240,
+    "ship_capacity": 8
   }
 }

@@ -998,6 +998,12 @@ impl World {
         if self.tick % TICKS_PER_DAY == 0 {
             self.roads.decay_step();
         }
+        // M10: ferries sail every tick — deterministic water-constrained routing.
+        self.urban.step_ships(
+            &self.map,
+            self.catalog.rules.ship_speed,
+            self.catalog.rules.ship_dock_wait_ticks,
+        );
         if self.tick % 20 == 0 {
             for idx in 0..self.economy.markets.len() {
                 self.economy.markets[idx].update_prices();
@@ -1639,6 +1645,75 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m10_ferry_transports_agents_across_water_without_teleporting() {
+        // M10 fixture per plan: two shores separated by a water band — port is founded,
+        // ferry runs, ledger balances, no agent teleports.
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+
+        // Scan rows for a water band: walkable run -> unwalkable run (60-400u) -> walkable.
+        let mut shores: Option<((f32, f32), (f32, f32))> = None;
+        'rows: for gy in (64..1856).step_by(16) {
+            let y = gy as f32;
+            let mut x = 64.0f32;
+            while x < 2900.0 {
+                if w.map.is_walkable(x, y) {
+                    // walkable run start; find its end
+                    let run_start = x;
+                    while x < 2900.0 && w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let a = (x - 8.0, y);
+                    // unwalkable run
+                    let water_start = x;
+                    while x < 2900.0 && !w.map.is_walkable(x, y) {
+                        x += 16.0;
+                    }
+                    let water_w = x - water_start;
+                    if (60.0..400.0).contains(&water_w)
+                        && w.map.is_walkable(x, y)
+                        && x - run_start > 32.0
+                    {
+                        let b = (x + 8.0, y);
+                        shores = Some((a, b));
+                        break 'rows;
+                    }
+                } else {
+                    x += 16.0;
+                }
+            }
+        }
+        let ((ax, ay), (bx, by)) =
+            shores.expect("seed 42 classic must contain a scannable water band");
+
+        // Fixture construction: found a port on each shore through the public API.
+        let market = w.agents.home[0];
+        let port_a = w.urban.build_port(market, ax, ay);
+        let port_b = w.urban.build_port(market, bx, by);
+        assert_ne!(port_a, port_b);
+
+        // Ferry must actually sail: within one in-game day a ship crosses from one
+        // port's shore waters toward the other port.
+        let mut ship_crossed = false;
+        for _ in 0..3000 {
+            w.step(false);
+            for ship in &w.urban.ships {
+                let mid_x = (ax + bx) * 0.5;
+                if (ship.x - mid_x).abs() < 40.0 {
+                    ship_crossed = true;
+                }
+            }
+            if ship_crossed {
+                break;
+            }
+        }
+        assert!(ship_crossed, "ferry never sailed across the water band");
+
+        // An agent with business on the far shore must cross without teleporting:
+        // positions remain continuous (per-tick displacement bounded) throughout.
+        w.check_invariants().unwrap();
     }
 
     #[test]

@@ -62,6 +62,13 @@ pub struct WaterBlock {
     pub hits: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub enum ShipState {
+    #[default]
+    Docked,
+    Sailing,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Ship {
     pub id: u32,
@@ -69,6 +76,15 @@ pub struct Ship {
     pub x: f32,
     pub y: f32,
     pub trips_completed: u32,
+    #[serde(default)]
+    pub state: ShipState,
+    #[serde(default)]
+    pub dest_port: Option<u32>,
+    #[serde(default)]
+    pub wait_ticks: u32,
+    /// Agent ids currently aboard (M10 ferry passengers).
+    #[serde(default)]
+    pub passengers: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -232,8 +248,100 @@ impl Urban {
             x,
             y,
             trips_completed: 0,
+            state: ShipState::Docked,
+            dest_port: None,
+            wait_ticks: 0,
+            passengers: Vec::new(),
         });
         port_id
+    }
+
+    /// Per-tick ship sailing: deterministic docked-wait, route selection (nearest other
+    /// port, ties by lower port id), water-constrained movement with fixed deflection
+    /// order, arrival within docking radius. Ships never cross land: a candidate step
+    /// must end in non-walkable water unless the ship is currently beached.
+    pub fn step_ships(&mut self, map: &crate::map::WorldMap, speed: f32, dock_wait: u32) {
+        const DOCK_RADIUS: f32 = 28.0;
+        const DEFLECTIONS: &[f32] = &[0.0, 0.5, -0.5, 1.0, -1.0, 1.57, -1.57];
+        let ports: Vec<(u32, f32, f32)> = self
+            .buildings
+            .iter()
+            .filter(|b| b.kind == BuildingKind::Port)
+            .map(|b| (b.id, b.x, b.y))
+            .collect();
+        if ports.len() < 2 {
+            return;
+        }
+        for ship in &mut self.ships {
+            match ship.state {
+                ShipState::Docked => {
+                    ship.wait_ticks += 1;
+                    if ship.wait_ticks < dock_wait {
+                        continue;
+                    }
+                    // Choose nearest other port deterministically.
+                    let mut best: Option<(u32, f32)> = None;
+                    for &(pid, px, py) in &ports {
+                        if pid == ship.home_port {
+                            continue;
+                        }
+                        let d = (px - ship.x).hypot(py - ship.y);
+                        let better = match best {
+                            None => true,
+                            Some((bp, bd)) => d < bd - 1e-4 || ((d - bd).abs() < 1e-4 && pid < bp),
+                        };
+                        if better {
+                            best = Some((pid, d));
+                        }
+                    }
+                    if let Some((pid, _)) = best {
+                        ship.dest_port = Some(pid);
+                        ship.state = ShipState::Sailing;
+                        ship.wait_ticks = 0;
+                    }
+                }
+                ShipState::Sailing => {
+                    let Some(dest) = ship.dest_port else {
+                        ship.state = ShipState::Docked;
+                        continue;
+                    };
+                    let Some(&(_, tx, ty)) = ports.iter().find(|&&(pid, _, _)| pid == dest) else {
+                        ship.state = ShipState::Docked;
+                        ship.dest_port = None;
+                        continue;
+                    };
+                    let dist = (tx - ship.x).hypot(ty - ship.y);
+                    if dist <= DOCK_RADIUS {
+                        ship.home_port = dest;
+                        ship.dest_port = None;
+                        ship.state = ShipState::Docked;
+                        ship.wait_ticks = 0;
+                        ship.trips_completed += 1;
+                        continue;
+                    }
+                    let base = (ty - ship.y).atan2(tx - ship.x);
+                    let beached = map.is_walkable(ship.x, ship.y);
+                    let mut moved = false;
+                    for &off in DEFLECTIONS {
+                        let ang = base + off;
+                        let nx = ship.x + ang.cos() * speed;
+                        let ny = ship.y + ang.sin() * speed;
+                        let (nx, ny) = map.clamp_pos(nx, ny);
+                        // Water-only movement unless escaping a beached position.
+                        if beached || !map.is_walkable(nx, ny) {
+                            ship.x = nx;
+                            ship.y = ny;
+                            moved = true;
+                            break;
+                        }
+                    }
+                    if !moved {
+                        // Fully hemmed in by land: hold position this tick.
+                        ship.wait_ticks = ship.wait_ticks.saturating_add(1);
+                    }
+                }
+            }
+        }
     }
 
     /// Record daytime foot traffic on a 64-unit cell; high-traffic cells graduate into roads.

@@ -10,6 +10,7 @@ use sim_catalog::Catalog;
 use sim_core::{
     agents::Agents,
     countries::Countries,
+    directives::Directives,
     ecology::Ecology,
     economy::Economy,
     education::Education,
@@ -190,6 +191,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("guild", 1, &world.guild)?;
     archive.insert_postcard("countries", 1, &world.countries)?;
     archive.insert_postcard("qi", 1, &world.qi)?;
+    archive.insert_postcard("directives", 1, &world.directives)?;
     archive.insert_postcard("roads", 1, &world.roads)?;
     archive.insert_postcard("ships", 1, &world.ferries)?;
     archive.encode_bytes()
@@ -224,6 +226,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let countries: Countries = archive.take_postcard("countries", 1)?.unwrap_or_default();
     let mut qi: QiSystem = archive.take_postcard("qi", 1)?.unwrap_or_default();
     qi.ensure_len(agents_chunk.agents.len());
+    let directives: Directives = archive.take_postcard("directives", 1)?.unwrap_or_default();
     let mut roads: Roads = archive.take_postcard("roads", 1)?.unwrap_or_default();
     roads.ensure_dims(&map_chunk.map);
     // M10: additive optional ships chunk — pre-M10 saves have no ferry runtime, which
@@ -252,6 +255,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         guild,
         countries,
         qi,
+        directives,
         roads,
         ferries,
         scheduler,

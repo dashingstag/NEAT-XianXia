@@ -497,6 +497,17 @@ fn handle_command(
                 "id": id,
             }))
         }
+        ClientCommand::DirectAgent { id, path } => {
+            let pts: Vec<(f32, f32)> = path.into_iter().map(|p| (p[0], p[1])).collect();
+            let accepted = world.direct_agent(id, pts)?;
+            client.frame_dirty = true;
+            encode_control(&json!({
+                "ok": true,
+                "kind": "direct_agent",
+                "id": id,
+                "accepted_waypoints": accepted,
+            }))
+        }
         ClientCommand::GetLedger => {
             let goods = world.audit_goods();
             let coin_error = world.audit_coins();

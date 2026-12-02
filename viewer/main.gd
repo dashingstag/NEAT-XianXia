@@ -8,6 +8,7 @@ const EconomyPanelScript = preload("res://ui/economy_panel.gd")
 const GuildPanelScript = preload("res://ui/guild_panel.gd")
 const CountriesPanelScript = preload("res://ui/countries_panel.gd")
 const DaoPanelScript = preload("res://ui/dao_panel.gd")
+const LegendPanelScript = preload("res://ui/legend_panel.gd")
 
 ## Thin composition root wiring SimClient -> WorldStore -> MapRenderer + UI panels.
 
@@ -19,6 +20,7 @@ var economy: VBoxContainer
 var guild_panel: VBoxContainer
 var countries_panel: VBoxContainer
 var dao_panel: VBoxContainer
+var legend_panel: VBoxContainer
 var status_label: Label
 var hover_label: Label
 var pause_btn: Button
@@ -107,6 +109,7 @@ func _ready() -> void:
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.bind_store(store)
 	map_view.agent_picked.connect(_on_agent_picked)
+	map_view.agent_directed.connect(_on_agent_directed)
 	map_view.viewport_changed.connect(_on_viewport_changed)
 	map_view.terrain_hovered.connect(_on_terrain_hovered)
 	body.add_child(map_view)
@@ -134,6 +137,10 @@ func _ready() -> void:
 	dao_panel = DaoPanelScript.new()
 	dao_panel.name = "Dao"
 	tabs.add_child(dao_panel)
+
+	legend_panel = LegendPanelScript.new()
+	legend_panel.name = "Legend"
+	tabs.add_child(legend_panel)
 
 	client.connected_to_server.connect(_on_connected)
 	client.disconnected_from_server.connect(func(): status_label.text = "Disconnected")
@@ -222,6 +229,7 @@ func _on_connected() -> void:
 func _on_catalog(cat: Dictionary) -> void:
 	store.set_catalog(cat)
 	economy.render(store)
+	legend_panel.render(store)
 
 
 func _on_map_layers(layers: Dictionary) -> void:
@@ -273,6 +281,21 @@ func _on_agent_picked(agent_id: int) -> void:
 	client.send_command({"command": "watch_agent", "id": agent_id})
 	client.send_command({"command": "inspect_agent", "id": agent_id})
 	map_view.queue_redraw()
+
+
+func _on_agent_directed(agent_id: int, path: Array) -> void:
+	var pts: Array = []
+	for p in path:
+		if p is Vector2:
+			pts.append([p.x, p.y])
+	if pts.is_empty():
+		return
+	client.send_command({
+		"command": "direct_agent",
+		"id": agent_id,
+		"path": pts,
+	})
+	client.send_command({"command": "inspect_agent", "id": agent_id})
 
 
 func _on_terrain_hovered(info: Dictionary) -> void:

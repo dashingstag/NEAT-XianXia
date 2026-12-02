@@ -69,6 +69,9 @@ def check(stream):
     layers = send(stream, {"command": "map_layers", "terrain": True})
     assert layers["kind"] == "map_layers"
     assert layers["map_layers"]["terrain"]["cols"] >= 64
+    # M9: trail layer ships a dense coarse-grid intensity raster matching map dims.
+    trails = layers["map_layers"]["trails"]
+    assert trails["cols"] >= 1 and trails["rows"] >= 1 and trails["cell"] > 0
 
     # Lane 3: step + inspect_agent + get_ledger + get_wealth + set_viewport
     step_reply = send(stream, {"command": "step", "ticks": 30})

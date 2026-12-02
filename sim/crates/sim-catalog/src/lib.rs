@@ -154,12 +154,18 @@ pub struct SettlementTierRule {
     pub min_workshops: u32,
 }
 
+fn default_trail_speed_bonus() -> f32 {
+    0.18
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WorldRules {
     pub max_markets: usize,
     pub settlement_tiers: Vec<SettlementTierRule>,
     pub gazette_copper: u64,
     pub lease_review_copper: u64,
+    #[serde(default = "default_trail_speed_bonus")]
+    pub trail_speed_bonus: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

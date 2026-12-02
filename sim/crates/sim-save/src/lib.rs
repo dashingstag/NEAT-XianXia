@@ -18,6 +18,7 @@ use sim_core::{
     map::{Exploration, WorldMap},
     nav::NavGrid,
     qi::QiSystem,
+    roads::Roads,
     scheduler::ChunkScheduler,
     spatial::SpatialGrid,
     urban::Urban,
@@ -189,6 +190,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("guild", 1, &world.guild)?;
     archive.insert_postcard("countries", 1, &world.countries)?;
     archive.insert_postcard("qi", 1, &world.qi)?;
+    archive.insert_postcard("roads", 1, &world.roads)?;
     archive.encode_bytes()
 }
 
@@ -221,6 +223,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let countries: Countries = archive.take_postcard("countries", 1)?.unwrap_or_default();
     let mut qi: QiSystem = archive.take_postcard("qi", 1)?.unwrap_or_default();
     qi.ensure_len(agents_chunk.agents.len());
+    let mut roads: Roads = archive.take_postcard("roads", 1)?.unwrap_or_default();
+    roads.ensure_dims(&map_chunk.map);
     let scheduler = ChunkScheduler::for_map_size(map_chunk.map.spec.size);
     let nav = NavGrid::from_map(&map_chunk.map, &catalog);
 
@@ -244,6 +248,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         guild,
         countries,
         qi,
+        roads,
         scheduler,
         stats: meta.stats,
         events: EventQueue::default(),
@@ -332,6 +337,51 @@ mod tests {
         assert!(loaded.countries.list.is_empty());
         assert_eq!(loaded.qi.agents.len(), 16);
         loaded.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn missing_optional_roads_chunk_defaults_and_recovers() {
+        // Pre-M9 legacy save: no roads chunk existed. Loading must default to empty
+        // trails with dimensions rebuilt from the map, then continue cleanly.
+        let mut world = World::new(16, 17, MapSize::Classic).unwrap();
+        for _ in 0..12 {
+            world.step(false);
+        }
+        let bytes = encode_world(&world).unwrap();
+        let mut archive = ChunkArchive::decode_bytes(&bytes).unwrap();
+        archive.chunks.remove("roads");
+        let patched = archive.encode_bytes().unwrap();
+        let mut loaded = decode_world(&patched).unwrap();
+        assert!(loaded.roads.trails.is_empty());
+        assert_eq!(loaded.roads.cols, world.roads.cols);
+        assert_eq!(loaded.roads.rows, world.roads.rows);
+        assert!(loaded.roads.cell_size > 0.0);
+        for _ in 0..12 {
+            loaded.step(false);
+        }
+        loaded.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn roads_chunk_roundtrips_trail_intensity_bit_for_bit() {
+        let mut continuous = World::new(32, 42, MapSize::Classic).unwrap();
+        // Wear real trails through natural movement, then verify the save/load
+        // roundtrip preserves them exactly (digest covers the trail field).
+        for _ in 0..1500 {
+            continuous.step(false);
+        }
+        assert!(
+            !continuous.roads.trails.is_empty(),
+            "fixture must produce foot deposits for meaningful roundtrip coverage"
+        );
+        let bytes = encode_world(&continuous).unwrap();
+        let mut resumed = decode_world(&bytes).unwrap();
+        assert_eq!(continuous.roads, resumed.roads);
+        for _ in 0..120 {
+            continuous.step(false);
+            resumed.step(false);
+        }
+        assert_eq!(continuous.state_digest(), resumed.state_digest());
     }
 
     #[test]

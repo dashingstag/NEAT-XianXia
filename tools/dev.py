@@ -96,8 +96,14 @@ def server(binary, folder, checkpoint=None, scenario="protocol"):
                 proc.wait()
 
 
-def connect(port):
-    return socket.create_connection(("127.0.0.1", port), timeout=60)
+def connect(port, retries=1):
+    for attempt in range(retries):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=60)
+        except ConnectionRefusedError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(1)
 
 
 def protocol_suite(run):
@@ -241,7 +247,7 @@ def reload_check(run):
             raise RuntimeError("Never learned the supervisor's run directory")
         gen1 = await_generation(child_run, 1)
         assert gen1["port"] > 0, "generation 1 port missing"
-        with connect(gen1["port"]):
+        with connect(gen1["port"], retries=30):
             pass
 
         # Happy path: reload reaches generation 2 on a fresh port.
@@ -249,7 +255,7 @@ def reload_check(run):
         gen2 = await_generation(child_run, 2)
         assert gen2["port"] != gen1["port"], "generation 2 must use a fresh port"
         assert not (child_run / "reload-error").exists(), "unexpected reload-error on happy path"
-        with connect(gen2["port"]):
+        with connect(gen2["port"], retries=30):
             pass
 
         # Failure path: poisoned build never kills the running generation.

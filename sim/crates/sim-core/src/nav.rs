@@ -261,28 +261,15 @@ impl NavGrid {
             return None;
         }
 
-        // Reconstruct path from goal back to start (excluding start).
-        let mut path = Vec::new();
+        // Reconstruct path from goal back to start; return the immediate next cell
+        // (guaranteed corner-safe from any point inside the start cell).
         let mut cur = goal;
-        while cur != start {
-            path.push(cur);
-            cur = *came_from.get(&cur)?;
+        let mut prev = came_from.get(&cur).copied()?;
+        while prev != start {
+            cur = prev;
+            prev = came_from.get(&cur).copied()?;
         }
-        path.reverse();
-
-        // Pick the farthest early waypoint along the path with a clear walkable LOS (up to 4 hops).
-        let (sx, sy) = self.cell_center(start);
-        let mut best = path[0];
-        for &node in path.iter().take(4).skip(1) {
-            let (nx, ny) = self.cell_center(node);
-            let (clear, _) = self.line_profile(sx, sy, nx, ny);
-            if clear {
-                best = node;
-            } else {
-                break;
-            }
-        }
-        Some(best)
+        Some(cur)
     }
 }
 

@@ -145,6 +145,17 @@ pub struct ActionDef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BuildingKindDef {
+    pub id: u16,
+    pub key: String,
+    pub name: String,
+    pub color: String,
+    pub size: f32,
+    #[serde(default)]
+    pub glyph: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SettlementTierRule {
     pub tier: String,
     pub name: String,
@@ -177,6 +188,8 @@ pub struct Catalog {
     pub terrains: Vec<TerrainDef>,
     pub action_families: Vec<ActionFamilyDef>,
     pub actions: Vec<ActionDef>,
+    #[serde(default)]
+    pub building_kinds: Vec<BuildingKindDef>,
     pub rules: WorldRules,
 }
 

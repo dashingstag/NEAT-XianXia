@@ -19,6 +19,7 @@ var _goods_by_id: Dictionary = {}
 var _species_by_id: Dictionary = {}
 var _actions_by_id: Dictionary = {}
 var _terrains_by_id: Dictionary = {}
+var _buildings_by_id: Dictionary = {}
 
 
 ## Clears per-world state when reconnecting to a fresh backend generation.
@@ -41,6 +42,7 @@ func set_catalog(cat: Dictionary) -> void:
 	_species_by_id.clear()
 	_actions_by_id.clear()
 	_terrains_by_id.clear()
+	_buildings_by_id.clear()
 	for g in cat.get("goods", []):
 		_goods_by_id[int(g.get("id", -1))] = g
 	for s in cat.get("species", []):
@@ -49,6 +51,12 @@ func set_catalog(cat: Dictionary) -> void:
 		_actions_by_id[int(a.get("id", -1))] = a
 	for t in cat.get("terrains", []):
 		_terrains_by_id[int(t.get("id", -1))] = t
+	for b in cat.get("building_kinds", []):
+		_buildings_by_id[int(b.get("id", -1))] = b
+
+
+func building_kind_def(kind_id: int) -> Dictionary:
+	return _buildings_by_id.get(kind_id, {})
 
 
 func action_label(action_id: int) -> String:

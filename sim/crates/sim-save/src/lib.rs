@@ -21,7 +21,7 @@ use sim_core::{
     roads::Roads,
     scheduler::ChunkScheduler,
     spatial::SpatialGrid,
-    urban::Urban,
+    urban::{Ferries, Urban},
     Statistics, World,
 };
 use std::{
@@ -191,6 +191,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("countries", 1, &world.countries)?;
     archive.insert_postcard("qi", 1, &world.qi)?;
     archive.insert_postcard("roads", 1, &world.roads)?;
+    archive.insert_postcard("ships", 1, &world.ferries)?;
     archive.encode_bytes()
 }
 
@@ -225,6 +226,9 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     qi.ensure_len(agents_chunk.agents.len());
     let mut roads: Roads = archive.take_postcard("roads", 1)?.unwrap_or_default();
     roads.ensure_dims(&map_chunk.map);
+    // M10: additive optional ships chunk — pre-M10 saves have no ferry runtime, which
+    // correctly defaults to all-docked ships that re-plan routes deterministically.
+    let ferries: Ferries = archive.take_postcard("ships", 1)?.unwrap_or_default();
     let scheduler = ChunkScheduler::for_map_size(map_chunk.map.spec.size);
     let nav = NavGrid::from_map(&map_chunk.map, &catalog);
 
@@ -249,6 +253,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         countries,
         qi,
         roads,
+        ferries,
         scheduler,
         stats: meta.stats,
         events: EventQueue::default(),

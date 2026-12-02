@@ -108,6 +108,7 @@ pub struct World {
     pub countries: Countries,
     pub qi: QiSystem,
     pub roads: Roads,
+    pub ferries: urban::Ferries,
     pub scheduler: ChunkScheduler,
     pub stats: Statistics,
     pub events: EventQueue,
@@ -238,6 +239,7 @@ impl World {
         let scheduler = ChunkScheduler::for_map_size(size);
         let nav = NavGrid::from_map(&map, &catalog);
         let roads = Roads::for_map(&map);
+        let ferries = urban::Ferries::default();
 
         let mut world = Self {
             seed,
@@ -260,6 +262,7 @@ impl World {
             countries,
             qi,
             roads,
+            ferries,
             scheduler,
             stats: Statistics::default(),
             events: EventQueue::default(),
@@ -1000,6 +1003,7 @@ impl World {
         }
         // M10: ferries sail every tick — deterministic water-constrained routing.
         self.urban.step_ships(
+            &mut self.ferries,
             &self.map,
             self.catalog.rules.ship_speed,
             self.catalog.rules.ship_dock_wait_ticks,
@@ -1265,6 +1269,20 @@ impl World {
         for (&cell, &intensity) in &self.roads.trails {
             mix(&mut h, cell as u64);
             mix(&mut h, intensity.to_bits() as u64);
+        }
+        // M10: ship positions/state determine passenger positions — digest for roundtrip proof.
+        mix(&mut h, self.urban.ships.len() as u64);
+        for ship in &self.urban.ships {
+            mix(&mut h, ship.x.to_bits() as u64);
+            mix(&mut h, ship.y.to_bits() as u64);
+            mix(&mut h, ship.trips_completed as u64);
+        }
+        mix(&mut h, self.ferries.runtime.len() as u64);
+        for (&sid, rt) in &self.ferries.runtime {
+            mix(&mut h, sid as u64);
+            mix(&mut h, rt.state as u64);
+            mix(&mut h, rt.dest_port.unwrap_or(u32::MAX) as u64);
+            mix(&mut h, rt.passengers.len() as u64);
         }
         for m in &self.economy.markets {
             mix(&mut h, m.coins);

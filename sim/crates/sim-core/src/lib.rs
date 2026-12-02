@@ -1800,8 +1800,10 @@ mod tests {
         assert!(!insp.qi_realm.is_empty());
 
         // Run ticks until the directed agent completes the directive (reaches 500+ unit path end).
+        // Budget calibrated for post-M8 physics: terrain speed multipliers (0.55-0.72 on this
+        // seed's route) yield ~1.8 units/tick effective speed, so 550 units needs ~320 ticks.
         let mut arrived_dist = f32::MAX;
-        for _ in 0..300 {
+        for _ in 0..420 {
             w.agents.hunger[0] = 5.0;
             w.agents.energy[0] = 95.0;
             w.step(false);
@@ -1826,7 +1828,9 @@ mod tests {
         let (ax, ay) = (w.agents.x[0], w.agents.y[0]);
         w.direct_agent(0, vec![(ax + 100.0, ay)]).unwrap();
         assert!(w.directives.get(0).is_some());
-        w.agents.hunger[0] = 92.0; // Critical starvation overrides directive.
+        // Critical injury (health is a vital, not a conserved good, and never regenerates
+        // within a tick) — an unresolvable critical need the directive must yield to.
+        w.agents.health[0] = 20.0;
         w.step(false);
         assert!(
             w.directives.get(0).is_none(),
@@ -1944,3 +1948,4 @@ mod tests {
         assert!(out.iter().all(|v| v.is_finite()));
     }
 }
+

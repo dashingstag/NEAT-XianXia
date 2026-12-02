@@ -15,6 +15,7 @@ pub mod education;
 pub mod events;
 pub mod guild;
 pub mod map;
+pub mod nav;
 pub mod qi;
 pub mod scheduler;
 pub mod spatial;
@@ -29,6 +30,7 @@ use education::Education;
 use events::{EventQueue, SimEvent};
 use guild::GuildSystem;
 use map::{Exploration, MapSize, WorldMap};
+use nav::{NavGrid, NavStep};
 use neat_core::{Compiled, Genome, Innovations, Rng, SensorId};
 use qi::QiSystem;
 use rayon::prelude::*;
@@ -76,6 +78,10 @@ pub struct AgentInspection {
     pub genome_genes: usize,
     pub family_scores: Vec<(String, f32)>,
     pub last_decision: Option<DecisionRecord>,
+    pub terrain_id: u8,
+    pub terrain_name: String,
+    pub effective_speed_mult: f32,
+    pub terrain_sensors: Vec<(String, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +91,7 @@ pub struct World {
     pub tick: u64,
     pub catalog: Catalog,
     pub map: WorldMap,
+    pub nav: NavGrid,
     pub explored: Exploration,
     pub spatial: SpatialGrid,
     pub agents: Agents,
@@ -226,6 +233,7 @@ impl World {
         countries.seed_two_founding_countries(&mut economy.markets);
         let qi = QiSystem::seed_for_world(seed, &map, agent_count);
         let scheduler = ChunkScheduler::for_map_size(size);
+        let nav = NavGrid::from_map(&map, &catalog);
 
         let mut world = Self {
             seed,
@@ -233,6 +241,7 @@ impl World {
             tick: 0,
             catalog,
             map,
+            nav,
             explored,
             spatial: SpatialGrid::new(BASE_W_FALLBACK, BASE_H_FALLBACK),
             agents,
@@ -493,17 +502,44 @@ impl World {
             if scale <= 0.0 {
                 continue;
             }
-            let speed = base_speed * scale;
             let action = self.agents.action[i];
             let target = self.agents.target[i];
             let dest = self.resolve_destination(i, action, target);
             if let Some((tx, ty)) = dest {
-                let dx = tx - self.agents.x[i];
-                let dy = ty - self.agents.y[i];
-                let dist = dx.hypot(dy);
+                let ax = self.agents.x[i];
+                let ay = self.agents.y[i];
+                let dist = (tx - ax).hypot(ty - ay);
                 if dist > 14.0 {
-                    let nx = self.agents.x[i] + (dx / dist) * speed.min(dist);
-                    let ny = self.agents.y[i] + (dy / dist) * speed.min(dist);
+                    let (wx, wy) = match self.nav.next_waypoint(ax, ay, tx, ty) {
+                        NavStep::Direct(x, y) | NavStep::Waypoint(x, y) => (x, y),
+                        NavStep::Blocked => {
+                            let (bx, by) = self.map.clamp_pos(
+                                ax + ((tx - ax) / dist) * 24.0,
+                                ay + ((ty - ay) / dist) * 24.0,
+                            );
+                            self.urban.report_water_block(self.agents.home[i], bx, by);
+                            self.agents.action[i] = ActionId::REST;
+                            self.agents.target[i] = self.agents.home[i];
+                            continue;
+                        }
+                    };
+                    let dx = wx - ax;
+                    let dy = wy - ay;
+                    let wdist = dx.hypot(dy);
+                    if wdist <= 1e-4 {
+                        continue;
+                    }
+                    let eff_mult = self.map.effective_speed_mult(&self.catalog, ax, ay, dx, dy);
+                    if eff_mult <= 0.0 {
+                        let (bx, by) = self
+                            .map
+                            .clamp_pos(ax + (dx / wdist) * 16.0, ay + (dy / wdist) * 16.0);
+                        self.urban.report_water_block(self.agents.home[i], bx, by);
+                        continue;
+                    }
+                    let speed = base_speed * scale * eff_mult;
+                    let nx = ax + (dx / wdist) * speed.min(wdist);
+                    let ny = ay + (dy / wdist) * speed.min(wdist);
                     let (cx, cy) = self.map.clamp_pos(nx, ny);
                     if self.map.is_walkable(cx, cy) {
                         self.agents.x[i] = cx;
@@ -528,7 +564,12 @@ impl World {
         }
     }
 
-    fn resolve_destination(&self, i: usize, action: ActionId, target: u32) -> Option<(f32, f32)> {
+    pub(crate) fn resolve_destination(
+        &self,
+        i: usize,
+        action: ActionId,
+        target: u32,
+    ) -> Option<(f32, f32)> {
         match action {
             ActionId::FORAGE | ActionId::GATHER_RESOURCE => self
                 .economy
@@ -1086,6 +1127,38 @@ impl World {
             })
             .unwrap_or_default();
 
+        let sample = self.map.sample(a.x[id], a.y[id]);
+        let terrain_id = sample.terrain.0;
+        let terrain_name = self
+            .catalog
+            .terrain(sample.terrain)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| format!("Terrain {terrain_id}"));
+        let (dx, dy) = self
+            .resolve_destination(id, a.action[id], a.target[id])
+            .map(|(tx, ty)| (tx - a.x[id], ty - a.y[id]))
+            .unwrap_or((0.0, 0.0));
+        let effective_speed_mult =
+            self.map
+                .effective_speed_mult(&self.catalog, a.x[id], a.y[id], dx, dy);
+        let sensors = decide::build_sensors(self, id);
+        let terrain_sensors = vec![
+            (
+                "terrain_cost_here".into(),
+                sensors.get(SensorId::TERRAIN_COST_HERE),
+            ),
+            (
+                "terrain_cost_ahead".into(),
+                sensors.get(SensorId::TERRAIN_COST_AHEAD),
+            ),
+            (
+                "terrain_cost_toward_target".into(),
+                sensors.get(SensorId::TERRAIN_COST_TOWARD_TARGET),
+            ),
+            ("water_ahead".into(), sensors.get(SensorId::WATER_AHEAD)),
+            ("slope_ahead".into(), sensors.get(SensorId::SLOPE_AHEAD)),
+        ];
+
         Some(AgentInspection {
             id,
             alive: a.alive[id],
@@ -1110,6 +1183,10 @@ impl World {
             genome_genes: self.genomes[id].genes.len(),
             family_scores,
             last_decision: self.last_decisions.get(&id).cloned(),
+            terrain_id,
+            terrain_name,
+            effective_speed_mult,
+            terrain_sensors,
         })
     }
 
@@ -1538,5 +1615,114 @@ mod tests {
             "expected distant wilderness agents to use macro stride"
         );
         par.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m8_terrain_speed_ranking_hills_slope_and_awareness_sensors() {
+        use neat_core::Compiled;
+        use sim_catalog::TerrainId;
+
+        let mut w = World::new(32, 42, MapSize::Classic).unwrap();
+        // Verify hills band exists in catalog & generated map, and catalog speed ranking matches.
+        let hills_def = w
+            .catalog
+            .terrain(TerrainId(7))
+            .expect("hills terrain must exist in catalog");
+        assert_eq!(hills_def.key, "hills");
+        assert!(hills_def.speed_mult > 0.65 && hills_def.speed_mult < 0.88);
+
+        // Scan classic map to locate sample coordinates for multiple terrain classes.
+        let mut found: BTreeMap<u8, (f32, f32)> = BTreeMap::new();
+        for gy in (32..1888).step_by(24) {
+            for gx in (32..3040).step_by(24) {
+                let s = w.map.sample(gx as f32, gy as f32);
+                found.entry(s.terrain.0).or_insert((gx as f32, gy as f32));
+            }
+        }
+        assert!(found.contains_key(&0), "expected deep water on classic map");
+        assert!(found.contains_key(&7), "expected hills band on classic map");
+        assert!(found.contains_key(&5) || found.contains_key(&4));
+
+        // Zero-slope effective_speed_mult must equal catalog speed_mult for every discovered terrain.
+        for (&tid, &(x, y)) in &found {
+            let expected = w.catalog.terrain(TerrainId(tid)).unwrap().speed_mult;
+            let got = w.map.effective_speed_mult(&w.catalog, x, y, 0.0, 0.0);
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "terrain {tid}: expected {expected}, got {got}"
+            );
+        }
+
+        // Slope cost: uphill slower than flat, downhill faster than flat, cliff impassable (0.0).
+        let uphill = WorldMap::slope_speed_mult(0.0020);
+        let flat = WorldMap::slope_speed_mult(0.0);
+        let downhill = WorldMap::slope_speed_mult(-0.0020);
+        let cliff = WorldMap::slope_speed_mult(crate::map::CLIFF_SLOPE);
+        assert!(uphill < flat && flat < downhill);
+        assert_eq!(cliff, 0.0);
+
+        // Sensor correctness: place agent on a discovered non-water terrain & verify TERRAIN_COST_HERE.
+        let (gx, gy) = found[&7];
+        w.agents.x[0] = gx;
+        w.agents.y[0] = gy;
+        w.agents.action[0] = ActionId::REST;
+        w.agents.target[0] = crate::agents::NO_TARGET;
+        let sf = decide::build_sensors(&w, 0);
+        let here = sf.get(SensorId::TERRAIN_COST_HERE);
+        assert!(
+            here > 0.0 && here <= 1.0,
+            "TERRAIN_COST_HERE out of normalized range: {here}"
+        );
+
+        // Find a shore cell adjacent to deep water and point agent toward water -> WATER_AHEAD == 1.0.
+        let mut shore: Option<(f32, f32, f32, f32)> = None;
+        'outer: for gy in (64..1856).step_by(24) {
+            for gx in (64..3008).step_by(24) {
+                let (x, y) = (gx as f32, gy as f32);
+                if w.map.is_walkable(x, y) && !w.map.is_walkable(x + 32.0, y) {
+                    shore = Some((x, y, x + 64.0, y));
+                    break 'outer;
+                }
+            }
+        }
+        if let Some((sx, sy, wx, wy)) = shore {
+            w.agents.x[0] = sx;
+            w.agents.y[0] = sy;
+            // Point market 0 at the water coordinate so resolve_destination aims straight into water.
+            w.economy.markets[0].x = wx;
+            w.economy.markets[0].y = wy;
+            w.agents.action[0] = ActionId::REST;
+            w.agents.target[0] = 0;
+            let sf_water = decide::build_sensors(&w, 0);
+            assert_eq!(
+                sf_water.get(SensorId::WATER_AHEAD),
+                1.0,
+                "agent facing deep water must fire WATER_AHEAD"
+            );
+            let insp = w.inspect_agent(0).unwrap();
+            assert_eq!(insp.terrain_sensors.len(), 5);
+        }
+
+        // Mutation integration: genomes can wire TERRAIN_SENSORS and compiled eval stays finite & deterministic.
+        let mut g = w.genomes[0].clone();
+        let mut inn = w.innovations.clone();
+        let mut rng = Rng(999);
+        for _ in 0..80 {
+            g.mutate(&SensorId::TERRAIN_SENSORS, &mut inn, &mut rng);
+        }
+        let has_terrain_node = g.nodes.iter().any(|n| {
+            matches!(
+                n.key,
+                neat_core::NodeKey::Sensor(s) if SensorId::TERRAIN_SENSORS.contains(&s)
+            )
+        });
+        assert!(
+            has_terrain_node,
+            "mutations should wire new terrain sensors into genome"
+        );
+        let compiled = Compiled::compile(&g, FAMILY_COUNT as u16);
+        let mut out = [0.0f32; FAMILY_COUNT];
+        compiled.evaluate(&sf, &mut out);
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 }

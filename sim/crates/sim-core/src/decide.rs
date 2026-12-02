@@ -187,6 +187,47 @@ pub fn build_sensors(world: &World, i: usize) -> SensorFrame {
         .map(|q| (q.insight / 100.0).clamp(0.0, 1.0))
         .unwrap_or(0.0);
     s.set(SensorId::DAO_INSIGHT, insight);
+
+    // M8 terrain awareness sensors (pure reads over WorldMap + Catalog, normalized 0..1).
+    let (hdx, hdy) = world
+        .resolve_destination(i, a.action[i], a.target[i])
+        .map(|(tx, ty)| {
+            let dx = tx - x;
+            let dy = ty - y;
+            let d = dx.hypot(dy);
+            if d > 1e-4 {
+                (dx / d, dy / d)
+            } else {
+                (1.0, 0.0)
+            }
+        })
+        .unwrap_or((1.0, 0.0));
+    let speed_here = world
+        .map
+        .effective_speed_mult(&world.catalog, x, y, hdx, hdy);
+    let (ax1, ay1) = world.map.clamp_pos(x + hdx * 32.0, y + hdy * 32.0);
+    let (ax2, ay2) = world.map.clamp_pos(x + hdx * 64.0, y + hdy * 64.0);
+    let speed_ahead = world
+        .map
+        .effective_speed_mult(&world.catalog, ax1, ay1, hdx, hdy);
+    let speed_toward = world
+        .map
+        .effective_speed_mult(&world.catalog, ax2, ay2, hdx, hdy);
+    let water_ahead = if !world.map.is_walkable(ax1, ay1) || !world.map.is_walkable(ax2, ay2) {
+        1.0
+    } else {
+        0.0
+    };
+    let slope_ahead = (world.map.slope_between(x, y, ax1, ay1).max(0.0) / crate::map::CLIFF_SLOPE)
+        .clamp(0.0, 1.0);
+    s.set(SensorId::TERRAIN_COST_HERE, speed_here.clamp(0.0, 1.0));
+    s.set(SensorId::TERRAIN_COST_AHEAD, speed_ahead.clamp(0.0, 1.0));
+    s.set(
+        SensorId::TERRAIN_COST_TOWARD_TARGET,
+        speed_toward.clamp(0.0, 1.0),
+    );
+    s.set(SensorId::WATER_AHEAD, water_ahead);
+    s.set(SensorId::SLOPE_AHEAD, slope_ahead);
     s
 }
 
@@ -435,11 +476,19 @@ fn nearest_patch(world: &World, x: f32, y: f32, food_only: bool) -> Option<(u32,
             }
         }
         let d2 = (p.x - x).powi(2) + (p.y - y).powi(2);
+        // Weight distance by midpoint terrain cost so nearer-and-faster dry routes win deterministically.
+        let mx = (x + p.x) * 0.5;
+        let my = (y + p.y) * 0.5;
+        let mid_mult = world
+            .map
+            .effective_speed_mult(&world.catalog, mx, my, p.x - x, p.y - y)
+            .max(0.2);
+        let eff_d2 = d2 / (mid_mult * mid_mult);
         if best
-            .map(|b| d2 < b.0 || (d2 == b.0 && pid < b.1))
+            .map(|b| eff_d2 < b.0 || (eff_d2 == b.0 && pid < b.1))
             .unwrap_or(true)
         {
-            best = Some((d2, pid, p.good));
+            best = Some((eff_d2, pid, p.good));
         }
     }
     best.map(|(_, pid, good)| (pid, good))

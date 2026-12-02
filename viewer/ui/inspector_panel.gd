@@ -40,12 +40,23 @@ func render(store: Variant) -> void:
 			int(info.get("genome_nodes", 0)),
 			int(info.get("genome_genes", 0)),
 		],
+		"Ground: %s · Speed %.0f%%" % [
+			str(info.get("terrain_name", "Unknown")),
+			float(info.get("effective_speed_mult", 1.0)) * 100.0,
+		],
 		"",
 		"Stage-1 Family Scores:",
 	])
 	for pair in info.get("family_scores", []):
 		if pair is Array and pair.size() >= 2:
 			lines.append("  %s: %.3f" % [str(pair[0]), float(pair[1])])
+	var tsensors: Array = info.get("terrain_sensors", [])
+	if not tsensors.is_empty():
+		lines.append("")
+		lines.append("Terrain Awareness Sensors:")
+		for pair in tsensors:
+			if pair is Array and pair.size() >= 2:
+				lines.append("  %s: %.2f" % [str(pair[0]), float(pair[1])])
 	var last_dec: Variant = info.get("last_decision", null)
 	if last_dec is Dictionary:
 		lines.append("")

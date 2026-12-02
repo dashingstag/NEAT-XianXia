@@ -38,6 +38,19 @@ impl SensorId {
     pub const COUNTRY_MEMBER: Self = Self(26);
     pub const MILITIA_CALL: Self = Self(27);
     pub const DAO_INSIGHT: Self = Self(28);
+    pub const TERRAIN_COST_HERE: Self = Self(29);
+    pub const TERRAIN_COST_AHEAD: Self = Self(30);
+    pub const TERRAIN_COST_TOWARD_TARGET: Self = Self(31);
+    pub const WATER_AHEAD: Self = Self(32);
+    pub const SLOPE_AHEAD: Self = Self(33);
+
+    pub const TERRAIN_SENSORS: [Self; 5] = [
+        Self::TERRAIN_COST_HERE,
+        Self::TERRAIN_COST_AHEAD,
+        Self::TERRAIN_COST_TOWARD_TARGET,
+        Self::WATER_AHEAD,
+        Self::SLOPE_AHEAD,
+    ];
 
     pub const CORE_SENSORS: [Self; 16] = [
         Self::HUNGER,

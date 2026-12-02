@@ -16,6 +16,7 @@ use sim_core::{
     events::EventQueue,
     guild::GuildSystem,
     map::{Exploration, WorldMap},
+    nav::NavGrid,
     qi::QiSystem,
     scheduler::ChunkScheduler,
     spatial::SpatialGrid,
@@ -221,6 +222,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     let mut qi: QiSystem = archive.take_postcard("qi", 1)?.unwrap_or_default();
     qi.ensure_len(agents_chunk.agents.len());
     let scheduler = ChunkScheduler::for_map_size(map_chunk.map.spec.size);
+    let nav = NavGrid::from_map(&map_chunk.map, &catalog);
 
     let mut world = World {
         seed: meta.seed,
@@ -228,6 +230,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         tick: meta.tick,
         catalog,
         map: map_chunk.map,
+        nav,
         explored: map_chunk.explored,
         spatial: SpatialGrid::default(),
         agents: agents_chunk.agents,

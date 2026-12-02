@@ -22,6 +22,7 @@ var countries_panel: VBoxContainer
 var dao_panel: VBoxContainer
 var legend_panel: VBoxContainer
 var status_label: Label
+var hover_label: Label
 var pause_btn: Button
 var paused := true
 var _inspect_timer := 0.0
@@ -99,6 +100,10 @@ func _ready() -> void:
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(body)
 
+	hover_label = Label.new()
+	hover_label.text = "Hover map to inspect terrain & travel speed"
+	root.add_child(hover_label)
+
 	map_view = MapRendererScript.new()
 	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -106,6 +111,7 @@ func _ready() -> void:
 	map_view.agent_picked.connect(_on_agent_picked)
 	map_view.agent_directed.connect(_on_agent_directed)
 	map_view.viewport_changed.connect(_on_viewport_changed)
+	map_view.terrain_hovered.connect(_on_terrain_hovered)
 	body.add_child(map_view)
 
 	var tabs := TabContainer.new()
@@ -290,6 +296,15 @@ func _on_agent_directed(agent_id: int, path: Array) -> void:
 		"path": pts,
 	})
 	client.send_command({"command": "inspect_agent", "id": agent_id})
+
+
+func _on_terrain_hovered(info: Dictionary) -> void:
+	hover_label.text = "Terrain: %s · %s · Elev %d%% · %s" % [
+		str(info.get("name", "")),
+		str(info.get("speed_label", "")),
+		int(round(float(info.get("elevation", 0.0)) * 100.0)),
+		str(info.get("steepness", "Flat")),
+	]
 
 
 func _on_viewport_changed(rect: Rect2) -> void:

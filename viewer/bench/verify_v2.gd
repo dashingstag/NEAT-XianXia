@@ -45,6 +45,29 @@ func _initialize() -> void:
 		quit(1)
 		return
 
+	# Verify M8: hills terrain band, speed labels, and hover raster sampling from catalog.
+	var hills: Dictionary = store.terrain_def(7)
+	if str(hills.get("key", "")) != "hills" or store.terrain_speed_label(0) != "Impassable":
+		push_error("Catalog terrain definitions mismatch: %s" % JSON.stringify(hills))
+		quit(1)
+		return
+	var r_classes := PackedByteArray([0, 7, 5, 2])
+	var r_elev := PackedByteArray([20, 175, 110, 70])
+	store.map_layers = {
+		"terrain": {
+			"cols": 2,
+			"rows": 2,
+			"cell": 32.0,
+			"classes": Marshalls.raw_to_base64(r_classes),
+			"elevation": Marshalls.raw_to_base64(r_elev),
+		}
+	}
+	var hover_hills: Dictionary = store.sample_terrain_at(Vector2(48.0, 16.0))
+	if str(hover_hills.get("name", "")) != "Hills":
+		push_error("Hover terrain sampling mismatch: %s" % JSON.stringify(hover_hills))
+		quit(1)
+		return
+
 	# Verify XNV2 decode with u16 action_id = 300 (> 6-bit v1 limit).
 	var meta := JSON.stringify({"tick": 7, "alive_agents": 1}).to_utf8_buffer()
 	var payload := PackedByteArray()

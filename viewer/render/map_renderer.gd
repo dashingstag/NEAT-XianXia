@@ -7,6 +7,7 @@ extends Control
 signal agent_picked(agent_id: int)
 signal agent_directed(agent_id: int, path: Array)
 signal viewport_changed(rect: Rect2)
+signal terrain_hovered(info: Dictionary)
 
 const TEX_DIR := "res://assets/parked/"
 const DRAG_THRESHOLD_PX := 5.0
@@ -57,10 +58,20 @@ func rebuild_terrain_texture() -> void:
 	for r in range(rows):
 		for c in range(cols):
 			var idx := r * cols + c
-			var col: Color = store.terrain_color(classes[idx])
+			var tid := int(classes[idx])
+			var col: Color = store.terrain_color(tid)
 			if idx < elev.size():
-				var shade := 0.82 + (float(elev[idx]) / 255.0) * 0.32
-				col = Color(col.r * shade, col.g * shade, col.b * shade, 1.0)
+				var e := float(elev[idx]) / 255.0
+				# Banded topographic shading makes hills and mountains readable at a glance.
+				var shade := 0.78 + e * 0.40
+				if tid == 0:
+					shade = 0.72 + e * 0.65
+				elif c > 0 and r > 0:
+					var e_left := float(elev[idx - 1]) / 255.0
+					var e_up := float(elev[idx - cols]) / 255.0
+					var relief := clampf((e - e_left) * 2.2 + (e - e_up) * 2.2, -0.22, 0.22)
+					shade += relief
+				col = Color(clampf(col.r * shade, 0.0, 1.0), clampf(col.g * shade, 0.0, 1.0), clampf(col.b * shade, 0.0, 1.0), 1.0)
 			img.set_pixel(c, r, col)
 	_terrain_tex = ImageTexture.create_from_image(img)
 	queue_redraw()
@@ -130,6 +141,12 @@ func _gui_input(event: InputEvent) -> void:
 					if _drag_points.size() < 64:
 						_drag_points.append(wp)
 				queue_redraw()
+		if not _panning and store != null:
+			var wpos := screen_to_world(event.position)
+			if wpos.x >= 0.0 and wpos.y >= 0.0 and wpos.x <= map_width and wpos.y <= map_height:
+				var info: Dictionary = store.sample_terrain_at(wpos)
+				if not info.is_empty():
+					terrain_hovered.emit(info)
 
 
 func _pick_agent_at(screen_pos: Vector2) -> void:

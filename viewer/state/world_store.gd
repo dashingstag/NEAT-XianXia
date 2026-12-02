@@ -95,6 +95,73 @@ func terrain_color(terrain_id: int) -> Color:
 	return Color.html("#53754a")
 
 
+func terrain_def(terrain_id: int) -> Dictionary:
+	return _terrains_by_id.get(terrain_id, {})
+
+
+func terrain_speed_label(terrain_id: int) -> String:
+	var t: Dictionary = terrain_def(terrain_id)
+	if t.is_empty():
+		return "Unknown"
+	var walkable := bool(t.get("walkable", true))
+	var sm := float(t.get("speed_mult", 1.0))
+	if not walkable or sm <= 0.0:
+		return "Impassable"
+	var pct := int(round(sm * 100.0))
+	if pct >= 95:
+		return "Open (%d%%)" % pct
+	if pct >= 82:
+		return "Moderate (%d%%)" % pct
+	if pct >= 70:
+		return "Slow (%d%%)" % pct
+	return "Very slow (%d%%)" % pct
+
+
+func sample_terrain_at(world_pos: Vector2) -> Dictionary:
+	var terrain: Dictionary = map_layers.get("terrain", {})
+	if terrain.is_empty():
+		return {}
+	var cols := int(terrain.get("cols", 0))
+	var rows := int(terrain.get("rows", 0))
+	var cell := float(terrain.get("cell", 12.0))
+	if cols <= 0 or rows <= 0 or cell <= 0.0:
+		return {}
+	var c := clampi(int(floor(world_pos.x / cell)), 0, cols - 1)
+	var r := clampi(int(floor(world_pos.y / cell)), 0, rows - 1)
+	var classes := Marshalls.base64_to_raw(str(terrain.get("classes", "")))
+	var elev := Marshalls.base64_to_raw(str(terrain.get("elevation", "")))
+	var idx := r * cols + c
+	if idx < 0 or idx >= classes.size():
+		return {}
+	var tid := int(classes[idx])
+	var tdef: Dictionary = terrain_def(tid)
+	var elev_norm := float(elev[idx]) / 255.0 if idx < elev.size() else 0.0
+	var max_delta := 0.0
+	if idx < elev.size():
+		for off in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nc := clampi(c + off.x, 0, cols - 1)
+			var nr := clampi(r + off.y, 0, rows - 1)
+			var nidx := nr * cols + nc
+			if nidx < elev.size():
+				max_delta = maxf(max_delta, absf(float(elev[nidx]) - float(elev[idx])) / 255.0)
+	var slope_per_unit := max_delta / maxf(cell, 1.0)
+	var steepness := "Flat"
+	if slope_per_unit >= 0.0040:
+		steepness = "Cliff (impassable)"
+	elif slope_per_unit >= 0.0018:
+		steepness = "Steep"
+	elif slope_per_unit >= 0.0008:
+		steepness = "Sloped"
+	return {
+		"id": tid,
+		"name": str(tdef.get("name", "Terrain %d" % tid)),
+		"speed_mult": float(tdef.get("speed_mult", 1.0)),
+		"speed_label": terrain_speed_label(tid),
+		"elevation": elev_norm,
+		"steepness": steepness,
+	}
+
+
 ## Renders town promotion requirements directly from Catalog rules (#99).
 func settlement_tier_summary() -> String:
 	var rules: Dictionary = catalog.get("rules", {})

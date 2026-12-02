@@ -1,12 +1,13 @@
 //! Deterministic procedural world map, terrain queries, chunked fog-of-war,
 //! and raster export for Lane 1 (`map_layers`).
 use serde::{Deserialize, Serialize};
-use sim_catalog::TerrainId;
+use sim_catalog::{Catalog, TerrainId};
 use std::collections::BTreeSet;
 
 pub const BASE_WIDTH: f32 = 3072.0;
 pub const BASE_HEIGHT: f32 = 1920.0;
 pub const CHUNK_SIZE: f32 = 256.0;
+pub const CLIFF_SLOPE: f32 = 0.0040;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MapSize {
@@ -146,6 +147,8 @@ impl WorldMap {
             TerrainId(1) // rock
         } else if river_field < 0.022 && elevation < 0.62 {
             TerrainId(6) // shallow river
+        } else if elevation > 0.62 {
+            TerrainId(7) // hills
         } else if elevation < 0.32 && moisture > 0.58 {
             TerrainId(2) // marsh
         } else if moisture > 0.56 {
@@ -164,6 +167,68 @@ impl WorldMap {
         }
     }
 
+    /// Directional elevation slope from `(x0, y0)` to `(x1, y1)` in elevation units per world unit.
+    /// Positive = uphill, negative = downhill.
+    pub fn slope_between(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+        let dist = (x1 - x0).hypot(y1 - y0);
+        if dist <= 1e-4 {
+            return 0.0;
+        }
+        let e0 = self.sample(x0, y0).elevation;
+        let e1 = self.sample(x1, y1).elevation;
+        (e1 - e0) / dist
+    }
+
+    /// Maximum cardinal elevation gradient around `(x, y)` (pure deterministic finite difference).
+    pub fn max_local_slope(&self, x: f32, y: f32) -> f32 {
+        const STEP: f32 = 16.0;
+        let e = self.sample(x, y).elevation;
+        let mut max_s = 0.0f32;
+        for (ox, oy) in [(STEP, 0.0), (-STEP, 0.0), (0.0, STEP), (0.0, -STEP)] {
+            let (nx, ny) = self.clamp_pos(x + ox, y + oy);
+            let d = (nx - x).hypot(ny - y);
+            if d > 1e-3 {
+                max_s = max_s.max((self.sample(nx, ny).elevation - e).abs() / d);
+            }
+        }
+        max_s
+    }
+
+    /// Multiplier applied to travel speed based on directional elevation slope.
+    /// Uphill slows smoothly down to 0.45x; gentle downhill grants up to 1.12x;
+    /// sheer cliffs (`|slope| >= CLIFF_SLOPE`) return 0.0 (impassable).
+    pub fn slope_speed_mult(slope: f32) -> f32 {
+        if slope.abs() >= CLIFF_SLOPE {
+            return 0.0;
+        }
+        if slope > 0.0 {
+            (1.0 - slope * 140.0).clamp(0.45, 1.0)
+        } else {
+            (1.0 + (-slope) * 40.0).clamp(1.0, 1.12)
+        }
+    }
+
+    /// Effective travel speed multiplier combining catalog terrain `speed_mult` and directional slope.
+    /// Returns 0.0 on unwalkable water or cliffs.
+    pub fn effective_speed_mult(&self, catalog: &Catalog, x: f32, y: f32, dx: f32, dy: f32) -> f32 {
+        let here = self.sample(x, y);
+        let Some(tdef) = catalog.terrain(here.terrain) else {
+            return 1.0;
+        };
+        if !tdef.walkable || tdef.speed_mult <= 0.0 {
+            return 0.0;
+        }
+        let len = dx.hypot(dy);
+        let slope = if len > 1e-4 {
+            let probe = 16.0f32;
+            let (px, py) = self.clamp_pos(x + (dx / len) * probe, y + (dy / len) * probe);
+            self.slope_between(x, y, px, py)
+        } else {
+            0.0
+        };
+        tdef.speed_mult * Self::slope_speed_mult(slope)
+    }
+
     pub fn is_walkable(&self, x: f32, y: f32) -> bool {
         self.sample(x, y).terrain != TerrainId(0)
     }
@@ -171,7 +236,7 @@ impl WorldMap {
     pub fn is_buildable(&self, x: f32, y: f32) -> bool {
         matches!(
             self.sample(x, y).terrain,
-            TerrainId(3) | TerrainId(4) | TerrainId(5)
+            TerrainId(3) | TerrainId(4) | TerrainId(5) | TerrainId(7)
         )
     }
 

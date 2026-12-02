@@ -33,13 +33,14 @@
     "glyph": "lod/dots/unknown-site.png"
   },
   "terrains": [
-    { "id": 0, "key": "water", "name": "Deep Water", "walkable": false, "buildable": false, "speed_mult": 0.0, "color": "#26465c" },
-    { "id": 1, "key": "rock", "name": "Mountain Rock", "walkable": true, "buildable": false, "speed_mult": 0.65, "color": "#6f7378" },
-    { "id": 2, "key": "marsh", "name": "Marsh", "walkable": true, "buildable": false, "speed_mult": 0.72, "color": "#486557" },
-    { "id": 3, "key": "forest", "name": "Forest", "walkable": true, "buildable": true, "speed_mult": 0.88, "color": "#386346" },
-    { "id": 4, "key": "fertile", "name": "Fertile Plain", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#648252" },
-    { "id": 5, "key": "grass", "name": "Grassland", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#53754a" },
-    { "id": 6, "key": "river", "name": "Shallow River", "walkable": true, "buildable": false, "speed_mult": 0.6, "color": "#3a7691" }
+    { "id": 0, "key": "water", "name": "Deep Water", "walkable": false, "buildable": false, "speed_mult": 0.0, "color": "#1c3b57" },
+    { "id": 1, "key": "rock", "name": "Mountain Rock", "walkable": true, "buildable": false, "speed_mult": 0.65, "color": "#7d7b78" },
+    { "id": 2, "key": "marsh", "name": "Marsh", "walkable": true, "buildable": false, "speed_mult": 0.72, "color": "#4a645a" },
+    { "id": 3, "key": "forest", "name": "Forest", "walkable": true, "buildable": true, "speed_mult": 0.88, "color": "#2d5939" },
+    { "id": 4, "key": "fertile", "name": "Fertile Plain", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#6a8c50" },
+    { "id": 5, "key": "grass", "name": "Grassland", "walkable": true, "buildable": true, "speed_mult": 1.0, "color": "#5a7c4d" },
+    { "id": 6, "key": "river", "name": "Shallow River", "walkable": true, "buildable": false, "speed_mult": 0.6, "color": "#4996b8" },
+    { "id": 7, "key": "hills", "name": "Hills", "walkable": true, "buildable": true, "speed_mult": 0.78, "color": "#878056" }
   ],
   "action_families": [
     { "id": 0, "key": "survival", "name": "Survival" },

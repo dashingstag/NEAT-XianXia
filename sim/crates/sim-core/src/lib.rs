@@ -231,7 +231,6 @@ impl World {
             let init_food = 2u32;
             agents.push_spawn(ax, ay, home, init_coins, init_food);
             economy.ledger.coins_initial += init_coins;
-            economy.ledger.initial[GoodId::BERRIES.0 as usize] += init_food as u64;
             let g = Genome::minimal(
                 &SensorId::CORE_SENSORS,
                 FAMILY_COUNT as u16,
@@ -426,7 +425,6 @@ impl World {
                 a.hunger[i] = (a.hunger[i] - 40.0).max(0.0);
                 a.energy[i] = (a.energy[i] + 15.0).min(100.0);
                 a.meals[i] += 1;
-                self.economy.ledger.consumed[GoodId::BERRIES.0 as usize] += 1;
             }
 
             if a.hunger[i] > 90.0 {
@@ -889,8 +887,13 @@ impl World {
             ActionId::FORAGE => {
                 if let Some(p) = self.economy.patches.get_mut(target as usize) {
                     if p.stock > 0 {
+                        let good = p.good;
                         p.stock -= 1;
                         self.agents.food[i] += 1;
+                        // Food is a nutrition abstraction outside the commodity economy:
+                        // the harvested good is consumed-into-food at the boundary, so
+                        // per-good conservation holds no matter which nutrition good it was.
+                        self.economy.ledger.consumed[good.0 as usize] += 1;
                         self.agents.gathers[i] += 1;
                         self.economy.total_gathers += 1;
                         Some("foraged")
@@ -912,6 +915,7 @@ impl World {
                         m.revenue_total += price;
                         self.agents.coins[i] -= price;
                         self.agents.food[i] += 1;
+                        self.economy.ledger.consumed[good.0 as usize] += 1;
                         self.agents.trades[i] += 1;
                         self.economy.total_trades += 1;
                         self.events.push(SimEvent::SaleSettled {
@@ -1458,10 +1462,8 @@ impl World {
     }
 
     pub fn audit_goods(&self) -> Vec<GoodAccount> {
-        let mut agent_food_berries = 0u64;
         let mut agent_cargo = vec![0u64; self.catalog.goods.len()];
         for i in 0..self.agents.len() {
-            agent_food_berries += self.agents.food[i] as u64;
             let k = self.agents.cargo_kind[i].0 as usize;
             if k < agent_cargo.len() {
                 agent_cargo[k] += self.agents.cargo[i] as u64;
@@ -1485,8 +1487,7 @@ impl World {
         if ration_idx < agent_cargo.len() {
             agent_cargo[ration_idx] += self.countries.total_militia_rations();
         }
-        self.economy
-            .audit_goods(&self.catalog, agent_food_berries, &agent_cargo)
+        self.economy.audit_goods(&self.catalog, &agent_cargo)
     }
 
     pub fn audit_coins(&self) -> i128 {
@@ -2686,5 +2687,31 @@ mod tests {
         let mut out = [0.0f32; FAMILY_COUNT];
         compiled.evaluate(&sf, &mut out);
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn berry_conservation_holds_when_agents_forage_fish_for_food() {
+        // Regression for issue #123: foraging nutrition goods other than berries
+        // (fish, nutrition 45) used to corrupt conservation because the generic food
+        // pool was audited as berry commodity stock. The fix accounts conversion-into-
+        // food at the boundary. Seed 43 first violated at tick 10894; 30k ticks covers
+        // the three original violation clusters.
+        let mut w = World::new(32, 43, MapSize::Classic).unwrap();
+        let mut foraged_fish = false;
+        for _ in 0..30000u32 {
+            w.step(false);
+            if !foraged_fish {
+                foraged_fish = w
+                    .economy
+                    .patches
+                    .iter()
+                    .any(|p| p.good == crate::GoodId::FISH && p.stock < p.capacity);
+            }
+        }
+        assert!(
+            foraged_fish,
+            "fixture must exercise fish harvesting — the original violation path"
+        );
+        w.check_invariants().unwrap();
     }
 }

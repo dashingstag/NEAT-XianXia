@@ -34,3 +34,4 @@ __pycache__/
 !fixtures/*.snapshot
 .cargo-home/
 runs/
+.work-verify-out.txt

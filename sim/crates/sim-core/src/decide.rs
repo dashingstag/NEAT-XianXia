@@ -330,6 +330,13 @@ fn pick_target_for_family(
                     }
                 }
                 if let Some((pid, good)) = nearest_patch(world, x, y, true) {
+                    // Boats work the shallows: with a boat, fishing outranks berry foraging
+                    // when a fish patch is in range — triple portions per trip.
+                    if world.boats.contains(&(i as u32)) {
+                        if let Some(fp) = nearest_fish_patch(world, x, y) {
+                            return Some((ActionId::FISH, fp, crate::GoodId::FISH));
+                        }
+                    }
                     return Some((ActionId::FORAGE, pid, good));
                 }
             }
@@ -359,6 +366,16 @@ fn pick_target_for_family(
         }
         FamilyId::BUILD => {
             let m = world.economy.markets.get(home as usize)?;
+            if !world.boats.contains(&(i as u32))
+                && m.stock[crate::GoodId::TIMBER.0 as usize] >= 4
+                && world
+                    .economy
+                    .patches
+                    .iter()
+                    .any(|p| p.good == crate::GoodId::FISH && p.stock > 0)
+            {
+                return Some((ActionId::CRAFT_BOAT, home, crate::GoodId::TIMBER));
+            }
             if !world.urban.has_port(home)
                 && world
                     .urban
@@ -452,6 +469,23 @@ fn nearest_huntable_animal(world: &World, x: f32, y: f32, radius: f32) -> Option
         }
     }
     best.map(|(_, aid)| aid)
+}
+
+fn nearest_fish_patch(world: &World, x: f32, y: f32) -> Option<u32> {
+    let mut best: Option<(f32, u32)> = None;
+    for p in &world.economy.patches {
+        if p.good != crate::GoodId::FISH || p.stock == 0 {
+            continue;
+        }
+        let d = (p.x - x).hypot(p.y - y);
+        if d > 900.0 {
+            continue;
+        }
+        if best.map(|(bd, _)| d < bd).unwrap_or(true) {
+            best = Some((d, p.id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 fn nearest_patch(world: &World, x: f32, y: f32, food_only: bool) -> Option<(u32, GoodId)> {

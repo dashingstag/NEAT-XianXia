@@ -2995,4 +2995,57 @@ mod tests {
             "boat must roughly halve swim energy burn: boated {burn_boated} vs swimmer {burn_swimmer}"
         );
     }
+
+    #[test]
+    fn m10_sea_lane_trade_routes_cross_water_through_ferry_composition() {
+        // Sea lanes need no parallel transport system: TRADE_ROUTE resolves to the
+        // destination market position, the movement loop is action-agnostic, and the
+        // demand-driven water detection routes the trader onto the ferry network
+        // exactly as it routes any other cross-water journey. This test proves the
+        // composition chain directly — trader across water, trade action, ferry leg.
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+
+        // Port network on both shores (fixture construction through the public API).
+        w.urban.build_port(0, ax, ay);
+        w.urban.build_port(0, bx, by);
+
+        // Trader stands on the near shore; market 0 is relocated across the band
+        // (position is not conserved state — same fixture pattern as patch relocation
+        // in the demand-detection test). The straight line to the market crosses the
+        // band. Cargo and coins mean nothing but geography gates the journey.
+        w.economy.markets[0].x = bx + 40.0;
+        w.economy.markets[0].y = by;
+        w.agents.x[0] = ax - 30.0;
+        w.agents.y[0] = ay;
+        // Ports are owned by market 0, so the trader's home must be market 0 —
+        // ferry routing only engages for ports operated by the home market.
+        w.agents.home[0] = 0;
+        w.agents.coins[0] = 40;
+        w.agents.cargo_kind[0] = crate::GoodId::TIMBER;
+        w.agents.cargo[0] = 4;
+        w.agents.hunger[0] = 20.0;
+        w.agents.action[0] = crate::ActionId::TRADE_ROUTE;
+        w.agents.target[0] = 0;
+
+        // Step until the water-demand detection turns the crossing into a ferry leg.
+        let mut leg_seen = false;
+        for _ in 0..200 {
+            // Pin the assignment: brains re-decide, but the composition question is
+            // about movement mechanics given the assignment, not neural choice.
+            if w.ferries.legs.get(&0).is_none() {
+                w.agents.action[0] = crate::ActionId::TRADE_ROUTE;
+                w.agents.target[0] = 0;
+            }
+            w.step(false);
+            if w.ferries.legs.contains_key(&0) {
+                leg_seen = true;
+                break;
+            }
+        }
+        assert!(
+            leg_seen,
+            "TRADE_ROUTE across water must route through the ferry network"
+        );
+    }
 }

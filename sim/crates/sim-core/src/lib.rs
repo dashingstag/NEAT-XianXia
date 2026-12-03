@@ -707,6 +707,68 @@ impl World {
                 let ay = self.agents.y[i];
                 let dist = (tx - ax).hypot(ty - ay);
                 if dist > 14.0 {
+                    // M10 demand-driven water detection: sample the straight line to the
+                    // destination — if significant water lies ahead, the journey itself is
+                    // a water crossing no matter how well A* circumnavigates. This drives
+                    // both port-founding demand (reported hits) and ferry routing, replacing
+                    // collision accidents that essentially never happened (1 hit/100k ticks).
+                    if dist > 96.0 {
+                        let mut water_span = 0.0f32;
+                        let mut max_span = 0.0f32;
+                        let mut first_water: Option<(f32, f32)> = None;
+                        let samples = 16u32;
+                        for si in 1..samples {
+                            let t = si as f32 / samples as f32;
+                            let sx = ax + (tx - ax) * t;
+                            let sy = ay + (ty - ay) * t;
+                            if !self.map.is_walkable(sx, sy) {
+                                if first_water.is_none() {
+                                    first_water = Some((sx, sy));
+                                }
+                                water_span += dist / samples as f32;
+                                max_span = max_span.max(water_span);
+                            } else {
+                                water_span = 0.0;
+                            }
+                        }
+                        if max_span >= 32.0 {
+                            if let Some((wx2, wy2)) = first_water {
+                                self.urban.report_water_block(self.agents.home[i], wx2, wy2);
+                            }
+                            // Ferries are the fast path across significant water: route to
+                            // the nearest home-market port when the network exists.
+                            let home = self.agents.home[i];
+                            let port_count = self
+                                .urban
+                                .buildings
+                                .iter()
+                                .filter(|b| b.kind == urban::BuildingKind::Port)
+                                .count();
+                            if port_count >= 2 && self.urban.has_port(home) {
+                                let nearest = self
+                                    .urban
+                                    .buildings
+                                    .iter()
+                                    .filter(|b| {
+                                        b.market == home && b.kind == urban::BuildingKind::Port
+                                    })
+                                    .min_by(|a, b| {
+                                        let da =
+                                            (a.x - self.agents.x[i]).hypot(a.y - self.agents.y[i]);
+                                        let db =
+                                            (b.x - self.agents.x[i]).hypot(b.y - self.agents.y[i]);
+                                        da.total_cmp(&db).then_with(|| a.id.cmp(&b.id))
+                                    })
+                                    .map(|b| b.id);
+                                if let Some(port) = nearest {
+                                    self.ferries
+                                        .legs
+                                        .insert(i as u32, urban::FerryLeg::ToPort { port });
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     let (wx, wy) = match self.nav.next_waypoint(ax, ay, tx, ty) {
                         NavStep::Direct(x, y) | NavStep::Waypoint(x, y) => (x, y),
                         NavStep::Blocked => {
@@ -2713,5 +2775,77 @@ mod tests {
             "fixture must exercise fish harvesting — the original violation path"
         );
         w.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn m10_water_demand_detection_reports_and_routes_to_ferry() {
+        // The demand-driven trigger: an agent whose straight-line journey crosses
+        // significant water generates port-founding demand hits, and routes to the
+        // ferry when a port network exists — even though A* would happily circumnavigate.
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let ((ax, ay), (bx, by)) = find_water_band_shores(&w).expect("fixture water band");
+        // Relocate patch 0 across the band and send agent 0 foraging at it: the
+        // straight line crosses the band, demand must register.
+        let mid_x = (ax + bx) * 0.5;
+        w.economy.patches[0].x = bx + 40.0;
+        w.economy.patches[0].y = by;
+        w.agents.x[0] = ax - 30.0;
+        w.agents.y[0] = ay;
+        w.agents.hunger[0] = 55.0;
+        w.agents.food[0] = 0;
+        w.agents.action[0] = crate::ActionId::FORAGE;
+        w.agents.target[0] = 0;
+        let mut hits_seen = 0u32;
+        for _ in 0..40 {
+            w.step(false);
+            hits_seen = hits_seen.max(w.urban.water_blocks.iter().map(|wb| wb.hits).sum());
+        }
+        assert!(
+            hits_seen >= 1,
+            "straight-line water crossing must register demand hits"
+        );
+        assert!(
+            w.urban.water_blocks.iter().any(|wb| wb.x > mid_x - 200.0),
+            "demand must be located at the water, not the origin"
+        );
+
+        // With a port network in place and all nutrition across the water, the
+        // population's only food path crosses the band — cross-water journeys must
+        // produce ferry legs ecosystem-wide over a longer window. (Individual brain
+        // choices are neural and can't be fixture-forced; the mechanism is verified
+        // at population scale, the downstream loop by the injection fixture.)
+        let port_a = w.urban.build_port(0, ax, ay);
+        w.urban.build_port(0, bx, by);
+        for p in w.economy.patches.iter_mut() {
+            p.x = bx + 40.0;
+            p.y = by;
+        }
+        for m in w.economy.markets.iter_mut() {
+            m.stock[crate::GoodId::BERRIES.0 as usize] = 0;
+        }
+        for i in 0..w.agents.len() {
+            w.agents.x[i] = ax - 30.0;
+            w.agents.y[i] = ay;
+            w.agents.home[i] = 0;
+            w.agents.coins[i] = 20;
+        }
+        let mut legs_seen = 0usize;
+        for _ in 0..600 {
+            for i in 0..w.agents.len() {
+                if w.agents.alive[i] {
+                    w.agents.hunger[i] = w.agents.hunger[i].max(60.0);
+                }
+            }
+            w.step(false);
+            legs_seen = legs_seen.max(w.ferries.legs.len());
+            if legs_seen > 0 {
+                break;
+            }
+        }
+        assert!(
+            legs_seen > 0,
+            "cross-water food pressure with a port network must produce ferry legs"
+        );
+        let _ = port_a;
     }
 }

@@ -226,12 +226,7 @@ impl Economy {
         }
     }
 
-    pub fn audit_goods(
-        &self,
-        catalog: &Catalog,
-        agent_food_berries: u64,
-        agent_cargo: &[u64],
-    ) -> Vec<GoodAccount> {
+    pub fn audit_goods(&self, catalog: &Catalog, agent_cargo: &[u64]) -> Vec<GoodAccount> {
         let mut out = Vec::with_capacity(catalog.goods.len());
         for (i, g) in catalog.goods.iter().enumerate() {
             let mut stock: u64 = self
@@ -246,9 +241,6 @@ impl Economy {
                 .map(|p| p.stock)
                 .sum::<u64>();
             stock += agent_cargo.get(i).copied().unwrap_or(0);
-            if i == GoodId::BERRIES.0 as usize {
-                stock += agent_food_berries;
-            }
             let reserved: u64 = self
                 .ledger
                 .reservations

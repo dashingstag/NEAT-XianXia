@@ -126,6 +126,8 @@ pub struct World {
     pub directives: Directives,
     pub roads: Roads,
     pub ferries: urban::Ferries,
+    /// M10 fishing boats: agent ids that own a boat (additive boats.v1 chunk).
+    pub boats: std::collections::BTreeSet<u32>,
     pub scheduler: ChunkScheduler,
     pub stats: Statistics,
     pub events: EventQueue,
@@ -256,6 +258,7 @@ impl World {
         let nav = NavGrid::from_map(&map, &catalog);
         let roads = Roads::for_map(&map);
         let ferries = urban::Ferries::default();
+        let boats = std::collections::BTreeSet::new();
 
         let mut world = Self {
             seed,
@@ -280,6 +283,7 @@ impl World {
             directives: Directives::default(),
             roads,
             ferries,
+            boats,
             scheduler,
             stats: Statistics::default(),
             events: EventQueue::default(),
@@ -559,7 +563,15 @@ impl World {
                         self.agents.y[i] = cy;
                     }
                 }
-                self.agents.energy[i] = (self.agents.energy[i] - 1.2).max(0.0);
+                // Boats halve the energy burn — hulls do the work legs otherwise do.
+                // Once exhausted, the water takes health regardless: a boat slows
+                // the drowning, it does not prevent it.
+                let drain = if self.boats.contains(&(i as u32)) {
+                    0.6
+                } else {
+                    1.2
+                };
+                self.agents.energy[i] = (self.agents.energy[i] - drain).max(0.0);
                 if self.agents.energy[i] <= 5.0 {
                     self.agents.health[i] = (self.agents.health[i] - 1.5).max(0.0);
                 }
@@ -887,7 +899,7 @@ impl World {
         target: u32,
     ) -> Option<(f32, f32)> {
         match action {
-            ActionId::FORAGE | ActionId::GATHER_RESOURCE => self
+            ActionId::FORAGE | ActionId::GATHER_RESOURCE | ActionId::FISH => self
                 .economy
                 .patches
                 .get(target as usize)
@@ -901,6 +913,7 @@ impl World {
             | ActionId::BUILD_SHOP
             | ActionId::BUILD_WORKSHOP
             | ActionId::BUILD_PORT
+            | ActionId::CRAFT_BOAT
             | ActionId::CRAFT_WEAPON
             | ActionId::JOIN_GUILD
             | ActionId::CRAFT_RATION
@@ -1181,6 +1194,50 @@ impl World {
             ActionId::SOCIALIZE => {
                 self.agents.happiness[i] = (self.agents.happiness[i] + 0.05).min(1.0);
                 Some("socialized")
+            }
+            ActionId::CRAFT_BOAT => {
+                if self.boats.contains(&(i as u32)) {
+                    Some("already_owned")
+                } else if let Some(m) = self.economy.markets.get_mut(target as usize) {
+                    if let Some(res_id) =
+                        self.economy
+                            .ledger
+                            .reserve_good(m, GoodId::TIMBER, 4, "craft_boat")
+                    {
+                        self.economy.ledger.commit_good_consumption(res_id, true);
+                        self.boats.insert(i as u32);
+                        Some("crafted_boat")
+                    } else {
+                        Some("insufficient_timber")
+                    }
+                } else {
+                    Some("invalid_market")
+                }
+            }
+            ActionId::FISH => {
+                if let Some(p) = self.economy.patches.get_mut(target as usize) {
+                    if p.good != GoodId::FISH {
+                        Some("not_fish_patch")
+                    } else if p.stock > 0 {
+                        // Boats work the shallows: 3 portions per trip vs 1 shore-fishing.
+                        let take = if self.boats.contains(&(i as u32)) {
+                            p.stock.min(3)
+                        } else {
+                            1
+                        };
+                        let good = p.good;
+                        p.stock -= take;
+                        self.agents.food[i] += take as u32;
+                        self.economy.ledger.consumed[good.0 as usize] += take;
+                        self.agents.gathers[i] += 1;
+                        self.economy.total_gathers += 1;
+                        Some("fished")
+                    } else {
+                        Some("depleted")
+                    }
+                } else {
+                    Some("invalid_patch")
+                }
             }
             ActionId::CRAFT_WEAPON => {
                 if self.agents.weapon[i] == 0 {
@@ -1792,6 +1849,11 @@ impl World {
                 mix(&mut h, wx.to_bits() as u64);
                 mix(&mut h, wy.to_bits() as u64);
             }
+        }
+        // M10: boat ownership gates swim safety and fish yield — digest for roundtrip parity.
+        mix(&mut h, self.boats.len() as u64);
+        for &owner in &self.boats {
+            mix(&mut h, owner as u64);
         }
         mix(&mut h, self.roads.trails.len() as u64);
         for (&cell, &intensity) in &self.roads.trails {
@@ -2847,5 +2909,90 @@ mod tests {
             "cross-water food pressure with a port network must produce ferry legs"
         );
         let _ = port_a;
+    }
+
+    #[test]
+    fn m10_fishing_boats_triple_yield_and_shallow_safety() {
+        // --- Crafting: 4 timber conserved through the ledger, ownership recorded.
+        let mut w = World::new(24, 42, MapSize::Classic).unwrap();
+        let timber_before = w.economy.markets[0].stock[crate::GoodId::TIMBER.0 as usize];
+        assert!(timber_before >= 4, "fixture market needs timber");
+        w.agents.x[0] = w.economy.markets[0].x;
+        w.agents.y[0] = w.economy.markets[0].y;
+        w.execute_arrived_action(0, crate::ActionId::CRAFT_BOAT, 0);
+        assert!(w.boats.contains(&0), "craft must grant boat ownership");
+        assert_eq!(
+            w.economy.markets[0].stock[crate::GoodId::TIMBER.0 as usize],
+            timber_before - 4,
+            "timber consumed through the ledger"
+        );
+        // Second craft refuses — one boat per agent.
+        w.execute_arrived_action(0, crate::ActionId::CRAFT_BOAT, 0);
+        assert_eq!(
+            w.economy.markets[0].stock[crate::GoodId::TIMBER.0 as usize],
+            timber_before - 4,
+            "no double-crafting"
+        );
+        w.check_invariants().unwrap();
+
+        // --- Yield: boated agents land 3 portions per trip, shore fishers 1.
+        let fish_pid = w
+            .economy
+            .patches
+            .iter()
+            .position(|p| p.good == crate::GoodId::FISH)
+            .expect("fixture needs a fish patch");
+        let food_before = w.agents.food[0];
+        w.execute_arrived_action(0, crate::ActionId::FISH, fish_pid as u32);
+        assert_eq!(
+            w.agents.food[0] - food_before,
+            3,
+            "boated fishing lands triple portions"
+        );
+        let food1 = w.agents.food[1];
+        w.execute_arrived_action(1, crate::ActionId::FISH, fish_pid as u32);
+        assert_eq!(w.agents.food[1] - food1, 1, "shore fishing lands one");
+        w.check_invariants().unwrap();
+
+        // --- Swim efficiency: in deep water a boated agent burns energy at half the
+        // rate of a swimmer. Positional state: standing in deep water IS swimming.
+        let mut w2 = World::new(24, 42, MapSize::Classic).unwrap();
+        let mut deep_pos = None;
+        'scan: for gy in (64..1856).step_by(8) {
+            for gx in (64..2944).step_by(8) {
+                if !w2.map.is_walkable(gx as f32, gy as f32) {
+                    deep_pos = Some((gx as f32, gy as f32));
+                    break 'scan;
+                }
+            }
+        }
+        let Some((sx, sy)) = deep_pos else {
+            eprintln!("no deep water on this fixture map — skipping swim case");
+            return;
+        };
+        w2.boats.insert(0);
+        for agent in [0usize, 1usize] {
+            w2.agents.x[agent] = sx;
+            w2.agents.y[agent] = sy;
+            w2.agents.energy[agent] = 50.0;
+            w2.agents.action[agent] = crate::ActionId::REST;
+            w2.agents.target[agent] = u32::MAX;
+        }
+        let e0 = w2.agents.energy[0];
+        let e1 = w2.agents.energy[1];
+        for _ in 0..10 {
+            w2.step(false);
+            // Keep them pinned in deep water (they may try to paddle ashore).
+            for agent in [0usize, 1usize] {
+                w2.agents.x[agent] = sx;
+                w2.agents.y[agent] = sy;
+            }
+        }
+        let burn_boated = e0 - w2.agents.energy[0];
+        let burn_swimmer = e1 - w2.agents.energy[1];
+        assert!(
+            burn_swimmer > burn_boated * 1.5,
+            "boat must roughly halve swim energy burn: boated {burn_boated} vs swimmer {burn_swimmer}"
+        );
     }
 }

@@ -80,6 +80,8 @@ impl ActionId {
     pub const INSCRIBE_SCROLL: Self = Self(26);
     pub const MILITIA_ESCORT: Self = Self(27);
     pub const SEND_ENVOY: Self = Self(28);
+    pub const FISH: Self = Self(29);
+    pub const CRAFT_BOAT: Self = Self(30);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

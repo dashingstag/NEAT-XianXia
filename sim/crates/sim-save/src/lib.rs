@@ -194,6 +194,7 @@ pub fn encode_world(world: &World) -> Result<Vec<u8>, String> {
     archive.insert_postcard("directives", 1, &world.directives)?;
     archive.insert_postcard("roads", 1, &world.roads)?;
     archive.insert_postcard("ships", 1, &world.ferries)?;
+    archive.insert_postcard("boats", 1, &world.boats)?;
     archive.encode_bytes()
 }
 
@@ -232,6 +233,10 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
     // M10: additive optional ships chunk — pre-M10 saves have no ferry runtime, which
     // correctly defaults to all-docked ships that re-plan routes deterministically.
     let ferries: Ferries = archive.take_postcard("ships", 1)?.unwrap_or_default();
+    // M10 fishing boats: additive optional chunk — pre-boats saves default to no
+    // boat ownership, matching the pre-feature world exactly.
+    let boats: std::collections::BTreeSet<u32> =
+        archive.take_postcard("boats", 1)?.unwrap_or_default();
     let scheduler = ChunkScheduler::for_map_size(map_chunk.map.spec.size);
     let nav = NavGrid::from_map(&map_chunk.map, &catalog);
 
@@ -258,6 +263,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<World, String> {
         directives,
         roads,
         ferries,
+        boats,
         scheduler,
         stats: meta.stats,
         events: EventQueue::default(),

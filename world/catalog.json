@@ -79,7 +79,9 @@
     { "id": 25, "key": "experiment_dao", "family": 4, "label": "Experimenting Dao", "pose": "study", "color": "#8d9eff" },
     { "id": 26, "key": "inscribe_scroll", "family": 3, "label": "Inscribing Scroll", "pose": "craft", "color": "#c9b3ff" },
     { "id": 27, "key": "militia_escort", "family": 5, "label": "Militia Escort", "pose": "guard", "color": "#d97a66" },
-    { "id": 28, "key": "send_envoy", "family": 4, "label": "Sending Envoy", "pose": "social", "color": "#e8c47a" }
+    { "id": 28, "key": "send_envoy", "family": 4, "label": "Sending Envoy", "pose": "social", "color": "#e8c47a" },
+    { "id": 29, "key": "fish", "family": 0, "label": "Fishing", "pose": "gather", "color": "#5aa0c8" },
+    { "id": 30, "key": "craft_boat", "family": 3, "label": "Crafting Boat", "pose": "craft", "color": "#a8c8d8" }
   ],
   "building_kinds": [
     { "id": 0, "key": "home", "name": "Home", "color": "#d9a066", "size": 10.0, "glyph": "site-glyphs-xianxia/house.png" },

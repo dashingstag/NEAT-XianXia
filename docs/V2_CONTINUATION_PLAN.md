@@ -142,6 +142,8 @@ Continuation of [V2_ARCHITECTURE_PLAN.md](V2_ARCHITECTURE_PLAN.md) (M0–M6, all
 
 ### M10 — Water transport & sea gameplay: ferries, ships, fishing, swimming risk
 
+**Status (2026-12-02)**: phases 1-3 + demand detection merged (PRs #121, #122, #124, #125) — ships sail deterministic routes, full boarding loop, fares through the ledger, swimming risk with positional state, demand-driven water detection. **Remaining**: fishing boats, sea lanes. **Exit-criteria note**: the #123 berry conservation fix unblocked zero-error soaks, but natural ferry utilization requires cross-water *demand* that classic-seed geography doesn't generate (resources well-distributed, A* circumnavigates) — genuine demand is an M11-continents property. Design insight for M11: ferries need 2+ ports and the second port needs overseas presence; multi-market worlds solve this when water separates markets, single-market worlds need a pioneer mechanism (swimming pioneers or camp-seeded ports) — decide at M11 brief.
+
 **Player-visible outcome**: repeated water blocks lead to a real port; a ship visibly ferries people and cargo across the water on a schedule; fishing boats work the shallows; desperate or daring agents risk a swim — sometimes fatally.
 
 **Work items**:

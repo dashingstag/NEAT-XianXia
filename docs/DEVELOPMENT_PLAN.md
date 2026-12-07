@@ -2,6 +2,8 @@
 
 Drafted 19 November 2026. Goal: grow the settlement simulation into a procedurally generated frontier where ecology, new towns and cultivation emerge.
 
+Historical planning snapshot: the progress log, blockers, code constraints and milestone statuses below describe the state at drafting, not current project status. For current setup and commands, see the [root README](../README.md) and [testing guide](../testing/README.md).
+
 ## Progress log and issues
 
 Branch `frontier/m0-foundations`. All commits keep the user's uncommitted `viewer/main.gd` goods-table change out of staging.

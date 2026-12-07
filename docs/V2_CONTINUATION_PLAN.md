@@ -2,6 +2,8 @@
 
 Continuation of [V2_ARCHITECTURE_PLAN.md](V2_ARCHITECTURE_PLAN.md) (M0–M6, all implemented). Covers the feature areas agreed with the player: one-click build reload inside the running viewer (developer loop), drag-directed movement, deep inspection, visible building squares with a legend explaining every color and shape, difficult terrain (water, hills, mountains, forests) with obvious speed effects and agent awareness of the ground they travel, roads (organic first, constructed second), full water gameplay, and a new largest map tier with water-separated continents built on research-grade causal worldgen (plate margins, real downhill rivers, erosion, climate-coherent biomes — see [WORLDGEN_RESEARCH.md](WORLDGEN_RESEARCH.md)).
 
+Status note: the “Current state evidence” table is a planning-time baseline, not a current inventory. M7–M10 have since been implemented; their sections retain the original designs and acceptance criteria for context. M11–M12 remain roadmap proposals. See the [root README](../README.md) and [testing guide](../testing/README.md) for current entry points and commands.
+
 ## Agreed scope decisions
 
 | Question | Decision |
@@ -14,7 +16,7 @@ Continuation of [V2_ARCHITECTURE_PLAN.md](V2_ARCHITECTURE_PLAN.md) (M0–M6, all
 | Build reload | One-click reload of the new build from inside the running Godot viewer. Explicitly scoped: **no need to preserve world state across the reload** — a fresh world is acceptable, which removes all checkpoint-handoff complexity. |
 | Worldgen architecture | Adopt the research-backed hybrid: **bake once at world creation** (plate-informed analytic base → priority-flood → flux → stream-power erosion → extract real rivers) **and store as a new `terrain` XXV2 chunk**; `sample()` becomes bilinear interpolation + analytic detail noise. Fallback if baking proves too invasive: analytic-only upgrade behind the next `generator_version`. Implement with HAPIV parallel execution, including a parallel-prototype comparison of the two paths. |
 
-## Current state evidence
+## Planning-time state evidence
 
 | Feature | What exists today | Gap |
 |---|---|---|

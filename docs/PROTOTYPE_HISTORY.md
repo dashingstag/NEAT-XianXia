@@ -1,5 +1,7 @@
 # Xianxia Native Observatory
 
+Historical prototype snapshot. Paths, commands, runtime details and measurements below describe the earlier native implementation, not the current project. Use the [root README](../README.md) and [testing guide](../testing/README.md) for current setup and verification.
+
 A working **Rust + Rayon simulation with a Godot viewer**, isolated from the earlier browser prototypes. The viewer is a real native Godot project; GDScript does not simulate the population. Each counted person has a distinct-weight feed-forward neural genome and a compiled evaluator.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for actual 10k/100k/1.2m measurements and their limits. The visible native viewer defaults to a manageable 10,000-agent world.

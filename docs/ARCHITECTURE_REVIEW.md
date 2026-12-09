@@ -2,6 +2,8 @@
 
 Reviewed 19 November 2026. The native Rust simulation and Godot observatory should be the continuing game. Keep the browser prototypes runnable as small design experiments. Bring proven rules and scenarios across individually. The older Python XianXia checkout is a source of world-building ideas.
 
+Historical review snapshot: findings, measurements and proposed work below describe the repository at that review, not current project status. Check the current source and [root README](../README.md) before treating them as current.
+
 ## What to preserve
 
 The native world owns time, people, goods, money and outcomes. Rayon can evaluate decisions from an immutable view before the simulation applies them in a defined order. Physical arrival, finite stocks, reservations, wages and ledger checks make actions meaningful. The independent NEAT crate, exact replay tests, old-save readers and headless viewer fixture are assets. Keep those boundaries through the next round of changes.

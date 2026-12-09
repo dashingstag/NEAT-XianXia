@@ -8,6 +8,8 @@ To continue an existing world, save it in the old game, create a new player prof
 
 ## Settlement leadership
 
+Historical prototype note: these election and city-promotion rules are not implemented by the current runtime. Current settlement tiers are defined in [world/catalog.json](../world/catalog.json), which defines Camp, Village and Town.
+
 Founders select a provisional Camp Leader. A village first elects its leader
 after five game years and every five years thereafter. The 30-day nomination
 window uses a fixed fee of 10% of the richest living resident's net worth,

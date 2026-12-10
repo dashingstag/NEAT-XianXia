@@ -45,7 +45,7 @@ viewer/
   bench/                   # Headless fixture & live connection verification scripts
 ```
 
-## Open GitHub Issues Mapping
+## GitHub Issue Mapping
 
 | Issue | Summary | How v2 Resolves It | Milestone |
 |---|---|---|---|
